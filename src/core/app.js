@@ -3,7 +3,7 @@ import { loadSaved, persist, loadRecite, persistRecite } from '#app/core/storage
 import { createBoard } from '#app/core/board'
 import { mountPractice } from '#app/components/practice'
 import { pendingPanel } from '#app/components/recommendations'
-import { chapterProgress, chapterProgressGuide, guidePage as guideView } from '#app/components/profile'
+import { chapterProgress, chapterProgressGuide, chapterCount, guidePage as guideView } from '#app/components/profile'
 import { createRecite } from '#app/core/recite'
 import { answer } from '#app/ai/answer'
 import { icon } from '#app/components/icons'
@@ -62,13 +62,15 @@ export function mount(data, services = {}) {
     const panel = get('recommend')
     const profilePanel = get('profile')
     const progressHeight = profilePanel.querySelector('.profile-chart')?.getBoundingClientRect().height
-    profilePanel.innerHTML = chapterProgress(progressData,progressExpanded ? 9 : 3)
+    const chapters = chapterCount(progressData)
+    profilePanel.innerHTML = chapterProgress(progressData,progressExpanded ? chapters : 3)
     profilePanel.classList.toggle('expanded',progressExpanded)
     if (progressExpanded && progressHeight !== undefined) {
       profilePanel.querySelector('.profile-chart').style.height = progressHeight + 'px'
     }
     const progressToggle = get('profile-toggle')
-    progressToggle.textContent = progressExpanded ? '收起' : '查看全部 9 章'
+    progressToggle.hidden = !chapters
+    progressToggle.textContent = progressExpanded ? '收起' : '查看全部 ' + chapters + ' 章'
     progressToggle.setAttribute('aria-expanded',progressExpanded)
     get('progress-guide').innerHTML = chapterProgressGuide(db,progressData)
     if (guideDialog.open) paintGuide()

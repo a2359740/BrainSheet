@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createCatalog } from '#app/content/catalog'
-import { chapterProgress, chapterProgressGuide, guideTopics, guidePage } from '#app/components/profile'
+import { chapterProgress, chapterProgressGuide, chapterCount, guideTopics, guidePage } from '#app/components/profile'
 import { loadData, read } from '../scripts/data.mjs'
 
 const db = createCatalog(loadData())
@@ -16,8 +16,9 @@ const attempt = (right,extra = {}) => ({
 const initial = (right = true,extra) => ({ [stage('path-QB00021','initial').id]:attempt(right,extra) })
 const progress = records => ({ questions, records })
 
-test('九章按题库真实总量展示，未测试均为灰色', () => {
-  const html = chapterProgress(progress({}))
+test('章节与总量都按题库展示，未测试均为灰色', () => {
+  assert.equal(chapterCount(progress({})),9)
+  const html = chapterProgress(progress({}),9)
   assert.equal((html.match(/class="profile-topic"/g) ?? []).length,9)
   assert.equal((html.match(/data-status="untested"/g) ?? []).length,9)
   assert.match(html,/已完成 0 题/)
@@ -61,10 +62,20 @@ test('存在未解决错误显示红色，独立复测正确显示绿色', () =>
   assert.match(html,/aria-label="集合与关系学习进度，独立通过"/)
 })
 
-test('章节列表默认三项，需要时可渲染全部九章', () => {
+test('章节列表默认三项，需要时可渲染全部章节', () => {
   const data = progress({})
-  assert.equal((chapterProgress(data,3).match(/class="profile-topic"/g) ?? []).length,3)
-  assert.equal((chapterProgress(data,9).match(/class="profile-topic"/g) ?? []).length,9)
+  assert.equal((chapterProgress(data).match(/class="profile-topic"/g) ?? []).length,3)
+  assert.equal((chapterProgress(data,chapterCount(data)).match(/class="profile-topic"/g) ?? []).length,9)
+})
+
+test('题库增减章节时章节数与列表同步变化', () => {
+  const sample = questions.filter(q => q.module === '命题逻辑' || q.module === '集合与关系')
+  const data = { questions:sample, records:{} }
+  assert.equal(chapterCount(data),2)
+  const html = chapterProgress(data,9)
+  assert.equal((html.match(/class="profile-topic"/g) ?? []).length,2)
+  assert.match(html,/共 242 题/)
+  assert.doesNotMatch(html,/图论基础/)
 })
 
 test('说明卡默认展示四个考点，状态来自训练记录', () => {

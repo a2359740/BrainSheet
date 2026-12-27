@@ -1,6 +1,6 @@
 import { escapeHtml as esc } from '#app/components/html'
 
-// 章节顺序固定为产品目录顺序，总量来自题库实际题目。
+// 章节与总量都来自题库：module 决定有哪些章节，题目数决定总量。
 const chapterIds = {
   '图论基础':'graph-basics',
   '代数系统':'algebra',
@@ -62,34 +62,42 @@ function chapterStatus(statuses) {
   return 'passed'
 }
 
-function chapterRows(progress) {
+// 章节来自题库 module，题库增减章节时列表和总数同步变化。
+function chapterList(progress) {
   const questions = progress?.questions ?? []
   const records = progress?.records ?? {}
-  const rows = new Map(Object.entries(chapterIds).map(([title,id]) =>
-    [id,{ id, title, total:0, done:0, statuses:[] }]))
-  // 总量与完成量都按题库题目计，题库增减时总数随之变化。
+  const rows = new Map()
   for (const q of questions) {
-    const row = rows.get(chapterIds[q.module])
-    if (!row) continue
+    if (!rows.has(q.module)) {
+      rows.set(q.module,{ id:chapterIds[q.module] ?? q.module, title:q.module, total:0, done:0,
+        statuses:[], prefix:Number(String(q.syllabusId ?? '').split('-')[0]) || 99 })
+    }
+    const row = rows.get(q.module)
     row.total++
     if (records[q.id]?.first?.submittedAt != null) row.done++
   }
   for (const task of tasks(questions)) {
-    const row = rows.get(chapterIds[task.module])
+    const row = rows.get(task.module)
     if (!row) continue
     const status = taskStatus(task, records)
     if (status !== 'untested') row.statuses.push(status)
   }
-  return [...rows.values()].map(row => ({
-    ...row,
-    percent:row.total ? round(row.done / row.total * 100) : 0,
-    status:chapterStatus(row.statuses)
-  }))
+  return [...rows.values()]
+    .sort((a,b) => a.prefix - b.prefix || a.title.localeCompare(b.title,'zh'))
+    .map(row => ({
+      ...row,
+      percent:row.total ? round(row.done / row.total * 100) : 0,
+      status:chapterStatus(row.statuses)
+    }))
+}
+
+export function chapterCount(progress) {
+  return chapterList(progress).length
 }
 
 // 完成量按已提交的题目计，未作答的题不加进度。
-export function chapterProgress(progress, limit = 9) {
-  const rows = chapterRows(progress)
+export function chapterProgress(progress, limit = 3) {
+  const rows = chapterList(progress)
   const done = rows.reduce((sum,row) => sum + row.done,0)
   const total = rows.reduce((sum,row) => sum + row.total,0)
   const topics = rows.slice(0,limit).map(row =>
