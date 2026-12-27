@@ -82,15 +82,19 @@ const result = answer(db, 'antisymmetry', 'R={(1,2),(2,1)}')
 
 ## 5　考纲练习
 
-`syllabusPlan(cards,items,records,now)` 按 knowledgeId 将题目归入唯一主卡，返回每卡的待训练数 pending、总数 total、优先级 priority 和可选的目标 questionId。各卡的 pending 之和等于全库“待训练”筛选量。尚未解锁的题包含在待训练数内，但不会推荐立即作答。到期或画像分低于 60 为高，有变式或待测为中，其余可练项为低。仅余预约或未解锁题显示待开放，已清空和无自动题时显示横线。此处使用训练进度分级，原有模拟考频只在其他视图使用。
+`syllabusPlan(cards,items,records,now,topicRows,tasks)` 按 knowledgeId 将题目归入唯一主卡，返回每卡的待训练数 pending、总数 total、优先级 priority 和可选的目标 questionId。各卡的 pending 之和等于全库“待训练”筛选量。尚未解锁的题包含在待训练数内，但不会推荐立即作答。到期或画像分低于 60 为高，有变式或待测为中，其余可练项为低。仅余预约或未解锁题显示待开放，已清空或无题时显示横线。
+
+首页传入 practiceOverview 的 rows 和共享的 trainingTasks 结果。题目的 knowledgeId 确定主考纲卡，topicIds 与独立考频文件中的基础卡 ID 取交集。每个关联标签按五年模拟题数计算 F（该点合计除以全库最高合计再乘 100），已测权重为 F × (1 − 掌握度 / 100)。一题取最高权重，不叠加标签。未测、缺频次或全库最高为 0 时权重为空。保留到期复习和已解锁变式的选题顺序，再优先推荐有权重的薄弱练习。卡片先按训练等级排序，同级按目标题权重、模拟题数、待训练数降序，最后按考纲编号升序。悬停可核对来源，sourceId、mockTotal、weight 表示标签、五年模拟题数和权重。缺少 topicRows 的调用只使用进度。
+
+章节进度区分已提交的客观任务、初测和主观自评。客观题先合并路径，再把与路径有相同 sameTaskId 的自由题合并到该路径。完整版 598 道客观题共 508 项任务，其中初测 33 题。跳过和仅查看资料不增加任务完成量。跨卡路径归入初测所属章节，所有涉及的考纲卡共享同一份任务证据。仅有自评的考点标为已自评，仍待客观验证。考点学习情况只列有训练题的考点。
 
 看板跳转时，有目标题则打开该考点的待训练列表，无目标题则进入对应考纲卡。卡片与考点菜单按 code 联动，切换章节按考纲编号前两位筛选。
 
-新版 `loadData(null)` 另含 syllabusCards、comparisons、paths、misconceptions、references。主观题配图在构建时以 SVG 数据地址嵌入，展开解析后显示。完整版 GET /api/practice?written=1 返回 666 道题面，无参数时保留 598 道客观题。主观题通过 PUT /api/practice/{id} 保存 action=rate、revision、input（限 2000 字符）、rating（已掌握、不熟悉、完全不会），写入最新自评和到期时间。自评不产生 first、firstAttempt 或画像分。原有 byId 和 entries 继续管理速览和收藏，新增 courseById 管理考纲卡。完整数据口径见 [DATA.md](DATA.md)。
+新版 `loadData(null)` 另含 syllabusCards、comparisons、paths、misconceptions、references。主观题配图在构建时以 SVG 数据地址嵌入，展开解析后显示。完整版 GET /api/practice?written=1 返回 666 道题面，无参数时保留 598 道客观题。主观题通过 PUT /api/practice/{id} 保存 action=rate、revision、input（限 2000 字符）、rating（已掌握、不熟悉、完全不会），写入最新自评和到期时间。主观题的 action=view 只保存 solutionSeenAt、lastHelpAt 和版本号，后续自评保留这些时间。客观题的 referenceIds 对应 practice-families.json 中跨题型的相同任务，查看解答或自评后再答对应客观题计为 exposed。自评不产生 first、firstAttempt 或画像分。原有 byId 和 entries 继续管理速览和收藏，新增 courseById 管理考纲卡。完整数据口径见 [DATA.md](DATA.md)。
 
 练习视图包含 knowledgeId、topicIds、difficulty、points、stage。分组题含 pathId、nextId、locked、releaseAt、retestId。时间单位为毫秒。locked 为真时只发占位题干和空选项。服务端在写事务内校验阶段，未解锁、分组跳过或独立阶段索取提示均返回 409。离线版使用相同交互规则，完整数据在本地可见，不适合安全考试。
 
-组内首次有效提交保存 stageAt 和 stageScore，后续订正保留原值。初测提交后开放变式，变式首次提交满 24 小时开放复测，首次复测直接记入 retest。自由练习仍按下文的时间规则划分记录。旧题组含历史作答或提示时返回 legacy 标记。首次得分和画像分开显示，画像按组计一票，独立复测替代该组初测，提示后的变式成绩不计入该票。自由练习取最近独立成绩，缺少独立成绩时保留首分。仅看过解析后作答的 exposed 和预留同题不增加独立画像样本。
+组内首次有效提交保存 stageAt 和 stageScore，后续订正保留原值。初测提交后开放变式，变式首次提交满 24 小时开放复测，首次复测直接记入 retest。自由练习仍按下文的时间规则划分记录。旧题组含历史作答或提示时返回 legacy 标记。首次得分和画像分开显示，画像按组计一票，最近一次有效独立复测的 independentScore 替代该组初测，旧记录缺失时回退到阶段分。历史累计正确次数、重做清空的结果、即时订正和提示后的变式均不决定当前复测通过状态。初测、复测提交前收起题内知识卡和学习资料。自由练习取最近独立成绩，缺少独立成绩时保留首分。仅看过解析后作答的 exposed 和预留同题不增加独立画像样本。
 
 result.errorIds 为本次匹配的可能错因。记录 errorCounts 按每次提交中互异的错误编号计数，hintedAttempts 单独计提示后提交。`practiceOverview(items,records,frequency,now)` 返回 rows 和按题号去重的 items。缺考频时 total 与 priority 为 null。到期优先，其次为已解锁变式，再考虑薄弱考点和模拟权重。多卡统计请勿直接相加。
 
@@ -178,7 +182,7 @@ A 的 `createCoach(db,progress,paint,services)` 管理选择、忙碌、锁定�
 
 ## 6　模型配置与 AI 轻解析（前端 + 可选本机代理）
 
-右上角用户图标菜单仅包含 `data-key-open`（模型配置），该弹窗只管理模型参数，不包含聊天框；原 `data-agent-open` 通用 AI 助手入口已移除。知识点详情只保留原 `data-ai`（AI 解析）入口，不再生成 `data-topic-ai` 或额外“AI 详解”按钮。打开后保留原“AI 实时解析”页面：`ask(id,q)` 同步返回本地结果并立即显示；若已保存模型配置，`lightAsk({topicId,question,signal,onStart,onText})` 再以当前知识点上下文流式追加“AI 轻解析”到 `#ai-result`。关系校验、格式残缺、空输入和越界问题不调用模型，打开页面时也不会自动请求模型。原 AI 详解弹窗、Agent 循环与 Skill 引擎仍保留在代码中，当前界面不再提供额外入口；模型配置页的“AI 解析使用”标记对应最近保存的配置。相关源码在 `src/ai/`、`src/components/ai.js`、`src/components/dialog.js`、`src/core/ai-controller.js` 和 `src/styles/ai.css`，完整说明见 [AI Agent 与 SKILL 运行时](AI-AGENT.md)。
+右上角用户图标菜单仅包含 `data-key-open`（模型配置），该弹窗只管理模型参数，不包含聊天框；原 `data-agent-open` 通用 AI 助手入口已移除。知识点详情只保留原 `data-ai`（AI 解析）入口，不再生成 `data-topic-ai` 或额外“AI 详解”按钮。打开后保留原“AI 实时解析”页面：`ask(id,q)` 同步返回本地结果并立即显示；若已保存模型配置，`lightAsk({topicId,question,signal,onStart,onText})` 再以当前知识点上下文流式追加“AI 轻解析”到 `#ai-result`。关系校验、格式残缺、空输入和越界问题不调用模型，打开页面时也不会自动请求模型。原 AI 详解弹窗、Agent 循环与 Skill 引擎仍保留在代码中，当前界面不再提供“AI 详解”弹窗入口（全局学习与使用助手见第 8 节）；模型配置页的“AI 解析使用”标记对应最近保存的配置。相关源码在 `src/ai/`、`src/components/ai.js`、`src/components/dialog.js`、`src/core/ai-controller.js` 和 `src/styles/ai.css`，完整说明见 [AI Agent 与 SKILL 运行时](AI-AGENT.md)。
 
 - **KeyStore**：`createKeyStore({indexedDB,fetchImpl,adapterFactory,localProxy=false,now})` 提供 `save(input)`、`get(provider)`、`list()`、`remove(provider)`。只使用 IndexedDB `brainsheet-ai` / `keys`；`save` 先调用模型列表接口验证，失败不写存储，错误文本移除 Key。`localProxy` 原样传给适配器。
 - **适配器**：`createAdapter({provider,apiKey,baseUrl,model},{fetchImpl,localProxy=false})` 返回 `{listModels,streamChat}`。`streamChat({model,system,messages,tools,signal,onText,maxTokens})` 返回 `{role:'assistant',content,toolCalls}`；`maxTokens` 可选，OpenAI 兼容写入 `max_tokens`，Anthropic 用作 `max_tokens`。OpenAI 兼容厂商统一访问 `/chat/completions`，Anthropic 访问 `/v1/messages`；Key 仅放在认证请求头。`localProxy:true` 且厂商为 `alibaba-token-plan-cn`、地址仍是预设值时，请求基础地址自动改为同源 `/api/ai/alibaba-token-plan-cn`；自定义地址保持直连；`localProxy:false` 使用默认地址时返回需通过 `npm start` 的错误。
@@ -194,11 +198,24 @@ A 的 `createCoach(db,progress,paint,services)` 管理选择、忙碌、锁定�
 
 ## 7　模拟考试
 
-模拟考试入口位于 `src/components/shell.html` 的“章节学习进度”区域“能力状态”原位置（`data-exam="open"`），弹窗为 `#exam-dialog` / `#exam-body`。控制器 `createExamController({agent,keyStore,openKeys,notify,getStorage,document,now,maxTokens})` 在 `src/core/exam-controller.js`，纯渲染在 `src/components/exam.js`，数据与判分在 `src/core/mock-exam.js`，样式登记在 `scripts/build.mjs` 的 `exam.css`。
+模拟考试入口位于 `src/components/shell.html` 的“章节学习进度”区域“能力状态”原位置（`data-exam="open"`），弹窗为 `#exam-dialog` / `#exam-body`。控制器 `createExamController({agent,keyStore,openKeys,notify,getStorage,document,now,maxTokens,questionBank,loadSources})` 在 `src/core/exam-controller.js`，纯渲染在 `src/components/exam.js`，数据与判分在 `src/core/mock-exam.js`，样式登记在 `scripts/build.mjs` 的 `exam.css`。
 
 - 存储：仅使用 localStorage 键 `brainsheet-mock-exams-v1`，值为试卷记录数组；不改写能力训练存储或进度接口。读取失败或写入失败时保留内存状态并提示降级。
 - 记录：`{id,name,createdAt,updatedAt,status,paper,answerIndex,process,answers,lastQuestionId,declinedAt,startedAt,lastExitedAt,submittedAt,result,exits}`。`name`/`id` 格式为 `YYYY-MM-DD-NN`，序号按同一天已有最大序号递增。`status` 为 `composing`、`failed`、`ready`、`in_progress` 或 `submitted`。
-- 编题：新建或重试时读取最近保存的模型配置（`updatedAt` 最大），经 `agent.run({providerId,model,messages,context,task,skillIds:['tdxl-discrete-math-question-writer'],maxTokens,signal,onEvent})` 编题。同一时间只允许一个编题任务，重复点击返回提示而不增加试卷或重复请求。`process` 保存阶段提示 `stage`、内部事件、流式 `partial`、最终 `raw`、错误与取消状态；重新加载时未完成的 `composing` 记录转为可重试的 `failed`。界面的编题中视图只渲染旋转动画和面向用户的 `stage` 提示，不展示 SKILL 名称、后台工具步骤或 `partial`/`raw` 原始输出。
-- 解析：`parseExamPaper(raw,{name,now})` 从纯 JSON 或代码围栏/前后说明中提取对象，返回 `{paper,answerIndex}`。题目支持 `single`、`multiple`、`integers`、`short`、`written`，每题有稳定 `id`、分值、参考答案；`answerIndex[questionId]` 独立保存答案、可接受等价答案、解析与评分标准。试卷 `note` 强制包含“自编/模拟练习”口径，不包含密钥或 HTML 注入。
+- 题库素材：离线页把 `practice-data` 与 `db.references` 合并为 `questionBank`；本机服务模式通过同源 `GET /api/exam-sources?seed=<试卷编号>&count=11` 取得素材，服务端从 598 道训练题与 68 道主观题中分层选取，返回 `{sources}`。`selectExamSources(questions,{count,seed})` 最多返回 20 道，默认 11 道，包含 `id`、题型、模块、题干、选项、答案、`answerText`、解析和可选难度/分值；同一训练路径只取一题。题库存放和来源题号不进入训练进度接口。
+- 编题：新建或重试时读取最近保存的模型配置（`updatedAt` 最大），把题库素材写入 `<exam_source_questions>` 任务上下文，并要求模型按 Skill 6.5 节改写题型、填写 `sourceQuestionId`。题库素材达到 11 道时，使用 `buildExamSectionPrompt` 分别生成逻辑符号、填空、计算、证明四部分，`Promise.all` 并行调用 Agent，每部分 `maxTokens` 上限 4096；返回后按固定分值 `2+2 / 2+2+2 / 4+5+7 / 4+5+5` 合并为 11 题 / 40 分。题库不足时回退到单次完整试卷请求。随后经 `agent.run({providerId,model,messages,context,task,skillIds:['tdxl-discrete-math-question-writer'],maxTokens,signal,onEvent})` 编题。同一时间只允许一个编题任务，重复点击返回提示而不增加试卷或重复请求。`process` 保存阶段提示 `stage`、内部事件、流式 `partial`、最终 `raw`、错误与取消状态；重新加载时未完成的 `composing` 记录转为可重试的 `failed`。界面的编题中视图只渲染旋转动画和面向用户的 `stage` 提示，不展示 SKILL 名称、后台工具步骤或 `partial`/`raw` 原始输出。
+- 解析：`parseExamPaper(raw,{name,now})` 从纯 JSON 或代码围栏/前后说明中提取对象，返回 `{paper,answerIndex}`。题目支持 `single`、`multiple`、`integers`、`short`、`written`，每题有稳定 `id`、分值、参考答案，改编题保留可选 `sourceQuestionId`；`answerIndex[questionId]` 独立保存答案、可接受等价答案、解析与评分标准。试卷 `note` 强制包含“自编/模拟练习”口径，不包含密钥或 HTML 注入。
 - 状态与评分：`ready → in_progress`（开始）、`in_progress → in_progress`（退出记录 `exits`）、`ready/in_progress → submitted`（交卷）、`submitted → ready`（重考，保留试卷与答案索引，清空作答、结果、退出记录与考试时间字段）。`ready` 阶段拒绝开始写入 `declinedAt`。`gradeExam(record,now)` 按试卷分值计分：选择与整数填空自动判分；`short` 先按接受答案自动对照，可通过 `selfScoreExamRecord(record,questionId,fraction)` 以 0、0.5、1 调整自评；`written` 未自评时状态为 `pending` 且暂不计分，自评后按 `ceil(score × 0.5)` 或 0/满分计分。结果包含总分、客观题得分、简答题与计算/证明自评得分、正确题数、待自评与未作答题号、逐题 `items`。
-- 渲染契约：试题、选项、答案、解析、错误和用户输入全部转义或按文本写入；编题过程不向用户回显原始 JSON；作答页 `#exam-practice` 复用 `pb-*` / `coach-*` 样式，按钮动作使用 `data-exam-action`（`new`、`start`、`decline`、`exit`、`retake`、`pick`、`prev`、`next`、`jump`、`submit`、`self-score`、`result`、`back`、`retry`、`cancel-compose`、`view-compose`、`close`）。右上角关闭按钮固定使用 `data-exam-action="close"`：列表视图关闭弹窗；其余子页面均返回模拟考试列表并保持弹窗打开，其中作答视图触发退出记录，确认开始视图写入 `declinedAt`。点击弹窗外空白处（事件目标为 `#exam-dialog`）不自动关闭弹窗；按 Esc 仍通过原生 `close` 事件保存退出或暂缓开始记录。已完成试卷列表卡片在“查看成绩与解析”右侧提供 `data-exam-action="retake"` 的“重考”按钮。
+- 渲染契约：试题、选项、答案、解析、错误和用户输入全部转义或按文本写入；编题过程不向用户回显原始 JSON；作答页 `#exam-practice` 复用 `pb-*` / `coach-*` 样式，按钮动作使用 `data-exam-action`（`new`、`start`、`decline`、`exit`、`retake`、`delete`、`pick`、`prev`、`next`、`jump`、`submit`、`self-score`、`result`、`back`、`retry`、`cancel-compose`、`view-compose`、`close`）。右上角关闭按钮固定使用 `data-exam-action="close"`：列表视图关闭弹窗；其余子页面均返回模拟考试列表并保持弹窗打开，其中作答视图触发退出记录，确认开始视图写入 `declinedAt`。点击弹窗外空白处（事件目标为 `#exam-dialog`）不自动关闭弹窗；按 Esc 仍通过原生 `close` 事件保存退出或暂缓开始记录。已完成试卷列表卡片在“查看成绩与解析”右侧提供 `data-exam-action="retake"` 的“重考”按钮。模拟考试弹窗标题栏还提供 `data-exam-action="delete"` 的删除按钮：仅在非列表子页面显示，确认后从 `records` 中移除当前记录并写回本地存储，连带清除试卷、答案索引、编题过程、作答、成绩、退出记录和来源映射；题库、能力训练存储与进度接口不受影响。编题中删除会中止当前编题请求，列表页隐藏删除按钮。
+
+
+<a id="assistant" name="assistant"></a>
+
+## 8　全局 AI 助手浮窗
+
+全局浮窗位于 `src/components/shell.html` 的 `#assistant-widget`，包含 `#assistant-panel`、`#assistant-toggle`、`#assistant-close`、`#assistant-messages`、`#assistant-quick`、`#assistant-key-note`、`#assistant-form`、`#assistant-input`、`#assistant-send`。样式在 `src/styles/assistant.css` 并登记于 `scripts/build.mjs`；纯解析与动作表在 `src/components/assistant.js`，控制器在 `src/core/assistant-controller.js`，由 `src/core/app.js` 在挂载末尾创建。
+
+- `createAssistantController({agent,keyStore,openKeys,notify,actions,getContext,document})` 读取最近保存的模型配置，使用 `skillIds:['platform-learning-assistant']`、`maxTokens:1600` 调用全局 Agent；上下文为 `<assistant_context>`（当前页面、当前看板模式和可用动作标记），不读取或修改训练/模拟考试存储。
+- 动作表 `ASSISTANT_ACTIONS` 仅包含 `board`、`pairs`、`training`、`recite`、`exam`、`guide`、`saved`、`profile`、`keys`。快捷按钮使用 `data-assistant-jump`；模型回答中的 `[[action:<id>]]` 由 `parseAssistantReply` 过滤并渲染为按钮，未知动作被丢弃，流式未闭合标记不显示。点击动作调用 `app.js` 提供的现有入口，`keys` 调用 `aiController.openKeys()`；模型本身不修改进度、试卷或收藏。
+- 未配置模型时输入框和发送按钮禁用，`#assistant-key-note` 显示配置入口；快捷按钮仍可使用。打开浮窗不会自动请求模型，只有用户发送消息后才调用 `agent.run`；模型返回文本全部使用 `textContent` 渲染，不按 HTML 插入。错误与中止分别显示脱敏提示和“已停止回答”。
+- 助手 Skill `platform-learning-assistant` 规定学习教练回答方式、平台功能地图、动作标记白名单（最多 2 个）以及不得虚构进度、真题信息或声称已代替用户操作。CDN 未包含该 Skill 时自动从离线基线补齐。

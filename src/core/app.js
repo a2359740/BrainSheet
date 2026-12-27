@@ -18,6 +18,7 @@ import { buildTopicContext } from '#app/ai/topic-context'
 import { createAiController } from '#app/core/ai-controller'
 import { createAccountController } from '#app/core/account-controller'
 import { createExamController } from '#app/core/exam-controller'
+import { createAssistantController } from '#app/core/assistant-controller'
 import { createSubjectController } from '#app/core/subject-controller'
 import { createSubjectModel } from '#app/core/subjects'
 import { DEFAULT_SKILL_CDN, DEFAULT_SKILL_TTL_MS } from '#app/ai/config'
@@ -80,7 +81,7 @@ export function mount(data, services = {}) {
     if (guideDialog.open) paintGuide()
     const listHeight = panel.querySelector('.recommend-list')?.getBoundingClientRect().height
     const topics = db.syllabusCards
-    panel.innerHTML = pendingPanel(topics,plan,expanded ? topics.length : 3)
+    panel.innerHTML = pendingPanel(topics,plan,expanded ? topics.length : 3,db.byId)
     panel.classList.toggle('expanded',expanded)
     if (expanded && listHeight !== undefined) {
       panel.querySelector('.recommend-list').style.height = listHeight + 'px'
@@ -145,11 +146,25 @@ export function mount(data, services = {}) {
     notify,
     onAccountAction: action => account.handle(action)
   })
+  const localExamBank = localProxy
+    ? []
+    : [...(Array.isArray(practiceData) ? practiceData : []),
+       ...(Array.isArray(db.references) ? db.references : [])]
+  const loadExamSources = localProxy
+    ? async record => {
+        const response = await fetchImpl('/api/exam-sources?seed=' + encodeURIComponent(record.name))
+        const value = await response.json()
+        if (!response.ok) throw new Error(value?.error || '题库原题读取失败')
+        return Array.isArray(value?.sources) ? value.sources : []
+      }
+    : null
   createExamController({
     agent,
     keyStore,
     openKeys: () => aiController.openKeys(),
-    notify
+    notify,
+    questionBank: localExamBank,
+    loadSources: loadExamSources
   })
 
   let chapterScroll = 0
@@ -217,7 +232,7 @@ export function mount(data, services = {}) {
     paintNav(active ? 'coach' : state.mode)
     if (active) {
       back.lastElementChild.textContent = {board:'返回看板',pairs:'返回易混辨析',saved:'返回我的收藏'}[state.mode]
-      practice.open(history.state?.questionId,history.state?.code)
+      practice.open(history.state?.questionId,history.state?.code,history.state?.stage)
     } else paintPending()
     window.scrollTo(0,active ? 0 : boardScroll)
     const focus = active ? get('coach-title') : entry
@@ -261,7 +276,7 @@ export function mount(data, services = {}) {
     if (d.coach === 'open' || d.openCoach) {
       if (training.hidden) {
         if (dialog.open) dialog.close()
-        history.pushState({fromBoard:true,questionId:d.value},'','#training')
+        history.pushState({fromBoard:true,questionId:d.value,stage:d.stage},'','#training')
         syncPage()
       }
     } else if (d.coach === 'topic') {
@@ -366,5 +381,31 @@ export function mount(data, services = {}) {
     paintPending()
     practice.open()
   }
+  const nav = get('nav')
+  createAssistantController({
+    agent,
+    keyStore,
+    openKeys: () => aiController.openKeys(),
+    notify,
+    getContext: () => ({
+      page: location.hash === '#training' ? '能力训练' : '知识看板',
+      mode: state.mode === 'pairs' ? '易混辨析' : state.mode === 'saved' ? '我的收藏' : '知识看板'
+    }),
+    actions: {
+      board: () => nav.querySelector('[data-mode="board"]')?.click(),
+      pairs: () => nav.querySelector('[data-mode="pairs"]')?.click(),
+      training: () => entry?.click(),
+      recite: () => nav.querySelector('[data-mode="recite"]')?.click(),
+      exam: () => document.querySelector('[data-exam="open"]')?.click(),
+      guide: () => get('guide-all')?.click(),
+      saved: () => document.querySelector('#user-menu [data-mode="saved"]')?.click(),
+      profile: () => {
+        if (!training.hidden) nav.querySelector('[data-mode="board"]')?.click()
+        const toggle = get('profile-toggle')
+        if (toggle?.getAttribute('aria-expanded') === 'false') toggle.click()
+        get('profile')?.closest?.('.panel')?.scrollIntoView?.({ block:'center', behavior:'smooth' })
+      }
+    }
+  })
   window.setInterval(clock,1000)
 }

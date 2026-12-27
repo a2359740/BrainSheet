@@ -1,3 +1,4 @@
+import { trainingTasks } from '#app/content/training'
 import { escapeHtml as esc } from '#app/components/html'
 
 // 章节来自能力训练使用的考纲章节（10 章），题库题目按考纲编号归档。
@@ -17,44 +18,10 @@ const statusMeta = {
   passed:{ label:'独立通过', color:'绿色' },
   consolidate:{ label:'待巩固', color:'黄色' },
   weak:{ label:'重点突破', color:'红色' },
+  rated:{ label:'已自评', color:'灰色' },
   untested:{ label:'尚未测试', color:'灰色' }
 }
-const stageRank = { practice:0, initial:1, variant:2, retest:3 }
 const round = value => Number(value.toFixed(1))
-
-// 同一训练路径的初测、变式和复测只算一项任务，避免重复累计进度。
-function tasks(questions) {
-  const groups = new Map()
-  for (const q of questions) {
-    const id = q.pathId ?? q.sameTaskId ?? q.id
-    if (!groups.has(id)) groups.set(id,{ module:q.module, questions:[] })
-    groups.get(id).questions.push(q)
-  }
-  return [...groups.values()]
-}
-
-function latestSubmission(task, records) {
-  let latest = null
-  for (const q of task.questions) {
-    const record = records[q.id]
-    if (record?.first?.submittedAt == null) continue
-    const at = record.lastSubmittedAt ?? record.first.submittedAt
-    if (!latest || at > latest.at || (at === latest.at && stageRank[q.stage] > stageRank[latest.q.stage])) {
-      latest = { at, q, record }
-    }
-  }
-  return latest
-}
-
-// 只看最后一次真实提交：复测无提示正确为独立通过，答错说明问题尚未解决。
-function taskStatus(task, records) {
-  const latest = latestSubmission(task, records)
-  if (!latest) return 'untested'
-  const { q, record } = latest
-  const retest = record.phases?.retest
-  if (q.stage === 'retest' && retest?.correct && retest.level === 0) return 'passed'
-  return record.result?.right ? 'consolidate' : 'weak'
-}
 
 function chapterStatus(statuses) {
   if (!statuses.length) return 'untested'
@@ -104,6 +71,11 @@ export function chapterProgress(progress, limit = 3) {
   const rows = chapterList(progress)
   const done = rows.reduce((sum,row) => sum + row.done,0)
   const total = rows.reduce((sum,row) => sum + row.total,0)
+  const questions = progress?.questions ?? []
+  const initial = questions.filter(q=>q.stage==='initial')
+  const diagnosed = initial.filter(q=>progress.records[q.id]?.first?.submittedAt!=null).length
+  const rated = questions.filter(q=>q.written && progress.records[q.id]?.rating).length
+  const start = initial.length && !diagnosed
   const topics = rows.slice(0,limit).map(row =>
     '<article class="profile-topic" data-chapter="' + esc(row.id) + '" data-status="' + row.status + '">' +
     '<div class="profile-line"><strong class="profile-name">' + esc(row.title) + '</strong>' +
@@ -117,15 +89,16 @@ export function chapterProgress(progress, limit = 3) {
   return '<div class="profile-summary"><strong>已完成 ' + done + ' 题</strong>' +
     '<span>共 ' + total + ' 题 · 首次提交后计入进度</span></div>' +
     '<div class="profile-chart" id="profile-chart" aria-label="章节学习进度">' + topics + '</div>' +
-    '<button class="profile-entry" data-coach="open">' +
-    (done ? '继续训练' : '开始初测') + '</button>'
+    '<button class="profile-entry" data-coach="open"' + (start ? ' data-stage="initial"' : '') + '>' +
+    (start ? '开始初测' : done ? '继续训练' : '开始训练') + '</button>'
 }
 
-const statusRank = { weak:0, consolidate:1, passed:2, untested:3 }
+const statusRank = { weak:0, consolidate:1, passed:2, rated:3, untested:4 }
 
 // 考点取自能力训练的题库，按考纲顺序排列，需要关注的状态排在前面。
 export function guideTopics(db, progress) {
   const records = progress?.records ?? {}
+  const tasks = progress?.tasks ?? trainingTasks(progress?.questions ?? [],records)
   const order = new Map([...db.courseById.keys()].map((id,index) => [id,index]))
   const groups = new Map()
   for (const q of progress?.questions ?? []) {
@@ -136,10 +109,15 @@ export function guideTopics(db, progress) {
     id,
     title:db.courseById.get(id)?.title ?? id,
     code:db.courseById.get(id)?.code ?? '',
-    status:chapterStatus(tasks(list).map(task => taskStatus(task,records))
-      .filter(status => status !== 'untested')),
+    status:topicStatus(list,tasks,records),
     order:order.get(id) ?? Number.MAX_SAFE_INTEGER
   })).sort((a,b) => statusRank[a.status] - statusRank[b.status] || a.order - b.order)
+}
+
+function topicStatus(list,tasks,records) {
+  const statuses = list.map(q=>tasks.get(q.id)?.status).filter(s=>s && s!=='untested')
+  if (!statuses.length && list.some(q=>q.written && records[q.id]?.rating)) return 'rated'
+  return chapterStatus(statuses)
 }
 
 function guideRow(topic) {

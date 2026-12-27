@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { createAppServer } from '../scripts/server.mjs'
 import { buildPage } from '../scripts/build.mjs'
 import { createSkillEngine } from '#app/ai/skills'
 import { createAgent } from '#app/ai/agent'
@@ -22,6 +24,7 @@ import {
   parseExamPaper,
   persistExams,
   retakeExamRecord,
+  selectExamSources,
   selfScoreExamRecord,
   startExamRecord,
   submitExamRecord
@@ -62,7 +65,8 @@ function samplePaper(name = '2026-12-27-01') {
         id: 'q1', sectionId: 'logic', sectionTitle: '一、用逻辑符号表达语句',
         type: 'single', stem: '设论域为实数，选择正确形式化。',
         options: [{ id: 'A', text: '(∀x)(P(x)→Q(x))' }, { id: 'B', text: '(∃x)(P(x)∧¬Q(x))' }],
-        score: 2, answer: 'A', explanation: '按蕴涵定义。', rubric: '选对得 2 分。'
+        score: 2, sourceQuestionId: 'QB00001-syllabus-v1', answer: 'A',
+        explanation: '按蕴涵定义。', rubric: '选对得 2 分。'
       },
       {
         id: 'q2', sectionId: 'logic', sectionTitle: '一、用逻辑符号表达语句',
@@ -87,6 +91,59 @@ function samplePaper(name = '2026-12-27-01') {
       }
     ]
   }
+}
+
+function fastExamBank() {
+  const modules = ['命题逻辑', '集合与关系', '图论基础', '排列组合', '谓词逻辑', '树与平面图']
+  return Array.from({ length: 11 }, (_, index) => {
+    const choice = index < 3
+    const fill = index >= 3 && index < 6
+    return {
+      id: 'QB-FAST-' + (index + 1),
+      type: choice ? '判断推理' : fill ? '填空' : index < 9 ? '简答' : '计算/解答',
+      module: modules[index % modules.length],
+      pathId: 'path-fast-' + index,
+      stem: '题库原题 ' + (index + 1) + ' 的题干。',
+      ...(choice ? { options: [{ id: 'A', text: '正确' }, { id: 'B', text: '错误' }] } : {}),
+      answer: {
+        mode: choice ? 'choices' : fill ? 'integers' : 'reference',
+        value: choice ? 'A' : fill ? String(index) : '参考答案 ' + (index + 1),
+        explanation: '原题解析 ' + (index + 1) + '。'
+      }
+    }
+  })
+}
+
+function fastSectionText(sectionId, sourceQuestionId) {
+  const base = {
+    logic: [
+      { id: 'logic-1', type: 'single', stem: '形式化语句一。', options: [{ id: 'A', text: '正确' }, { id: 'B', text: '错误' }], score: 2, answer: 'A' },
+      { id: 'logic-2', type: 'single', stem: '形式化语句二。', options: [{ id: 'A', text: '正确' }, { id: 'B', text: '错误' }], score: 2, answer: 'A' }
+    ],
+    fill: [
+      { id: 'fill-1', type: 'integers', stem: '填空一。', score: 2, answer: '1' },
+      { id: 'fill-2', type: 'integers', stem: '填空二。', score: 2, answer: '2' },
+      { id: 'fill-3', type: 'integers', stem: '填空三。', score: 2, answer: '3' }
+    ],
+    calc: [
+      { id: 'calc-1', type: 'written', stem: '计算一。', score: 4, answer: '答案一', rubric: '步骤分。' },
+      { id: 'calc-2', type: 'written', stem: '计算二。', score: 5, answer: '答案二', rubric: '步骤分。' },
+      { id: 'calc-3', type: 'written', stem: '计算三。', score: 7, answer: '答案三', rubric: '步骤分。' }
+    ],
+    proof: [
+      { id: 'proof-1', type: 'written', stem: '证明一。', score: 4, answer: '证明一答案', rubric: '步骤分。' },
+      { id: 'proof-2', type: 'written', stem: '证明二。', score: 5, answer: '证明二答案', rubric: '步骤分。' },
+      { id: 'proof-3', type: 'written', stem: '证明三。', score: 5, answer: '证明三答案', rubric: '步骤分。' }
+    ]
+  }
+  return JSON.stringify({
+    sectionId,
+    questions: base[sectionId].map(question => ({
+      ...question,
+      sourceQuestionId,
+      explanation: '原题解析。'
+    }))
+  })
 }
 
 test('列表日期编号按创建日期 + 当天序号生成，不依赖数组位置', () => {
@@ -115,6 +172,7 @@ test('试卷与答案索引同时解析，保留自编/模拟口径并拒绝残�
   assert.match(parsed.paper.note, /不是真题/)
   assert.equal(parsed.paper.questionCount, 5)
   assert.equal(parsed.paper.totalScore, 12)
+  assert.equal(parsed.paper.questions[0].sourceQuestionId, 'QB00001-syllabus-v1')
   assert.equal(parsed.paper.questions[2].type, 'integers')
   assert.equal(parsed.paper.questions[2].blanks, 1)
   assert.equal(parsed.answerIndex.q1.answer, 'A')
@@ -125,6 +183,14 @@ test('试卷与答案索引同时解析，保留自编/模拟口径并拒绝残�
   assert.equal(parsed.answerIndex.q5.rubric, '特征方程 1 分，通解 2 分，结果 1 分。')
   assert.equal(parsed.paper.sections.length, 3)
   assert.deepEqual(parsed.paper.sections[0].questions, ['q1', 'q2'])
+
+  const unknownSource = samplePaper()
+  unknownSource.questions[0].sourceQuestionId = 'QB-UNKNOWN'
+  const filtered = parseExamPaper(JSON.stringify(unknownSource), {
+    name: '2026-12-27-01',
+    sourceIds: ['QB00001-syllabus-v1']
+  })
+  assert.equal(filtered.paper.questions[0].sourceQuestionId, undefined)
 
   const wrapped = '```json\n' + JSON.stringify(samplePaper()) + '\n```'
   assert.equal(parseExamPaper(wrapped, { name: 'n' }).paper.questions.length, 5)
@@ -291,6 +357,7 @@ test('命题任务上下文只引用命题 Skill，不声称考频或押题', as
   assert.match(prompt, /4\/6\/16\/14/)
   assert.match(prompt, /JSON/)
   assert.match(prompt, /答案索引|参考答案/)
+  assert.match(prompt, /本次未提供题库原题/)
   assert.doesNotMatch(prompt, /押题信息可以|保证押中/)
 
   const providerCalls = []
@@ -339,6 +406,166 @@ test('命题任务上下文只引用命题 Skill，不声称考频或押题', as
   assert.doesNotMatch(system, /knowledge-point-explainer/)
   assert.doesNotMatch(system, /brainsheet-tutor/)
   assert.ok(!JSON.stringify(body).includes('sk-exam-secret'))
+})
+
+test('题库原题按题型与章节抽取有限素材，并注入编题上下文', () => {
+  const practice = JSON.parse(readFileSync(new URL('../data/practice.json', import.meta.url), 'utf8'))
+  const references = JSON.parse(readFileSync(new URL('../data/practice-reference.json', import.meta.url), 'utf8'))
+  const record = createExamRecord([], new Date(2026, 11, 27, 10).getTime())
+  const sources = selectExamSources([...practice, ...references], { seed: record.name })
+  assert.equal(sources.length, 11)
+  assert.equal(new Set(sources.map(source => source.id)).size, 11)
+  assert.ok(new Set(sources.map(source => source.module).filter(Boolean)).size >= 6)
+  assert.ok(sources.some(source => /判断|选择|多选/.test(source.type)))
+  assert.ok(sources.some(source => /填空/.test(source.type)))
+  assert.ok(sources.some(source => source.type === '简答'))
+  assert.ok(sources.some(source => /计算|解答/.test(source.type)))
+  for (const source of sources) {
+    assert.ok(source.stem)
+    assert.ok(source.answer)
+    assert.ok(source.answerText)
+    assert.ok(source.explanation)
+    assert.ok(!('path' in source))
+  }
+
+  const context = buildExamTaskContext(record, sources)
+  const prompt = buildExamPrompt(record, sources)
+  assert.match(context, /<exam_source_questions>/)
+  assert.match(context, /11 道题库原题/)
+  for (const source of sources) assert.ok(context.includes(source.id), '上下文缺少 ' + source.id)
+  assert.match(prompt, /sourceQuestionId/)
+  assert.match(prompt, /6\.5/)
+  assert.ok(context.length < 30000)
+})
+
+test('服务端模拟考试题库接口只返回有限原题与解析', async t => {
+  const server = createAppServer({ filename: ':memory:' })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const url = 'http://127.0.0.1:' + server.address().port +
+    '/api/exam-sources?seed=2026-12-27-01'
+  const response = await fetch(url)
+  assert.equal(response.status, 200)
+  const value = await response.json()
+  assert.equal(value.sources.length, 11)
+  assert.equal(new Set(value.sources.map(source => source.id)).size, 11)
+  for (const source of value.sources) {
+    assert.ok(source.stem && source.answer && source.explanation)
+  }
+})
+
+test('控制器把题库原题与解析传给模型，并在记录中保留来源题 ID', async () => {
+  const calls = []
+  const bank = [
+    {
+      id: 'QB-TEST-1', type: '判断推理', module: '命题逻辑', pathId: 'path-1',
+      stem: '判断该公式是否为重言式。',
+      options: [{ id: 'A', text: '是' }, { id: 'B', text: '否' }],
+      answer: { mode: 'choices', value: 'A', explanation: '真值表全部为真。' }
+    },
+    {
+      id: 'QB-TEST-2', type: '填空', module: '集合与关系', pathId: 'path-2',
+      stem: '传递闭包共有 ____ 个有序对。',
+      answer: { mode: 'integers', value: '6', explanation: '枚举可得 6。' }
+    },
+    {
+      id: 'QB-TEST-3', type: '简答', module: '图论基础',
+      stem: '写出欧拉图的判定条件。',
+      answer: { mode: 'reference', value: '连通且所有顶点度数为偶数。', explanation: '欧拉回路经过每条边一次。' }
+    }
+  ]
+  const env = fakeExamControllerEnv({
+    agent: {
+      async run(options) {
+        calls.push(options)
+        return { text: JSON.stringify(samplePaper()) }
+      }
+    },
+    questionBank: bank
+  })
+  env.controller.open()
+  env.clickRaw({ examAction: 'new' })
+  await env.flush()
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].context, /<exam_source_questions>/)
+  for (const source of bank) assert.ok(calls[0].context.includes(source.id), '上下文缺少 ' + source.id)
+  assert.match(calls[0].messages[0].content, /sourceQuestionId/)
+  const stored = JSON.parse(env.map.get(EXAM_STORAGE_KEY))
+  assert.equal(stored[0].process.sourceCount, 3)
+  assert.deepEqual(stored[0].process.sourceQuestions.map(source => source.id),
+    ['QB-TEST-1', 'QB-TEST-2', 'QB-TEST-3'])
+})
+
+test('控制器支持按试卷编号异步加载本机服务题库素材', async () => {
+  const calls = []
+  let loadedSeed = ''
+  const env = fakeExamControllerEnv({
+    agent: {
+      async run(options) {
+        calls.push(options)
+        return { text: JSON.stringify(samplePaper()) }
+      }
+    },
+    loadSources: async record => {
+      loadedSeed = record.name
+      return [{
+        id: 'QB-LOADED-1', type: '填空', module: '命题逻辑',
+        stem: '写出主析取范式的定义。',
+        answer: '所有极大项的合取', answerText: '所有极大项的合取',
+        explanation: '主析取范式由小项组成。'
+      }]
+    }
+  })
+  env.controller.open()
+  env.clickRaw({ examAction: 'new' })
+  await env.flush()
+  assert.equal(loadedSeed, '2026-12-27-01')
+  assert.ok(calls[0].context.includes('QB-LOADED-1'))
+  const stored = JSON.parse(env.map.get(EXAM_STORAGE_KEY))
+  assert.equal(stored[0].process.sourceCount, 1)
+  assert.deepEqual(stored[0].process.sourceQuestions.map(source => source.id), ['QB-LOADED-1'])
+})
+
+test('题库充足时按四个部分并行编题并合并为 11 题 / 40 分', async () => {
+  const bank = fastExamBank()
+  const selected = selectExamSources(bank, { seed: '2026-12-27-01' })
+  const calls = []
+  const pending = []
+  const env = fakeExamControllerEnv({
+    agent: {
+      run(options) {
+        calls.push(options)
+        return new Promise(resolve => pending.push(resolve))
+      }
+    },
+    questionBank: bank
+  })
+  env.controller.open()
+  env.clickRaw({ examAction: 'new' })
+  for (let i = 0; i < 8; i++) await env.flush()
+  assert.equal(calls.length, 4, '四个部分应同时发起')
+  pending.forEach((resolve, index) => {
+    const sectionId = calls[index].messages[0].content.match(/sectionId：([a-z]+)/)?.[1]
+    resolve({ text: fastSectionText(sectionId, selected[0].id) })
+  })
+  for (let i = 0; i < 12; i++) await env.flush()
+  assert.equal(calls[0].maxTokens, 4096)
+  for (const call of calls) {
+    assert.match(call.context, /<exam_source_questions>/)
+    assert.match(call.messages[0].content, /只生成模拟试卷的当前部分/)
+  }
+  const stored = JSON.parse(env.map.get(EXAM_STORAGE_KEY))
+  assert.equal(stored[0].status, 'ready')
+  assert.equal(stored[0].paper.questions.length, 11)
+  assert.equal(stored[0].paper.totalScore, 40)
+  assert.deepEqual(stored[0].paper.questions.map(question => question.score),
+    [2, 2, 2, 2, 2, 4, 5, 7, 4, 5, 5])
+  assert.deepEqual(stored[0].paper.sections.map(section => section.title),
+    ['一、用逻辑符号表达语句', '二、填空题', '三、计算题', '四、证明题'])
+  assert.ok(stored[0].paper.questions.every(question => question.sourceQuestionId === selected[0].id))
+  assert.equal(stored[0].process.sourceCount, 11)
+  assert.match(env.body.innerHTML, /是否现在开始考试/)
 })
 
 test('模拟考试界面渲染转义模型内容，并保留模拟口径与答案展示', () => {
@@ -458,12 +685,13 @@ test('离线页包含模拟考试入口、弹窗、模块与样式', () => {
   assert.match(html, /id="exam-body"/)
   assert.match(html, /<dialog id="exam-dialog"[\s\S]*data-exam-action="close"/)
   assert.match(html, /<dialog id="exam-dialog"[\s\S]*type="button" class="icon"[^>]*data-exam-action="close"/)
+  assert.match(html, /<dialog id="exam-dialog"[\s\S]*data-exam-action="delete"/)
   assert.match(html, /#app\/core\/exam-controller/)
   assert.match(html, /#app\/components\/exam/)
   assert.match(html, /\.exam-entry/)
 })
 
-function fakeExamControllerEnv({ keyRecords = [{ provider: 'openai', model: 'gpt-test', updatedAt: 1 }], agent } = {}) {
+function fakeExamControllerEnv({ keyRecords = [{ provider: 'openai', model: 'gpt-test', updatedAt: 1 }], agent, questionBank, loadSources, confirmDelete } = {}) {
   const listeners = new Map()
   const dialogListeners = new Map()
   const modal = { scrollTop: 0 }
@@ -514,7 +742,10 @@ function fakeExamControllerEnv({ keyRecords = [{ provider: 'openai', model: 'gpt
     notify: text => notes.push(text),
     getStorage: () => storage,
     document: doc,
-    now: () => new Date(2026, 11, 27, 10, 0, 0).getTime()
+    now: () => new Date(2026, 11, 27, 10, 0, 0).getTime(),
+    questionBank,
+    loadSources,
+    confirmDelete
   })
   const click = (button) => {
     const action = button ? { insideExam: true, dataset: button.dataset, disabled: !!button.disabled } : null
@@ -713,6 +944,70 @@ test('控制器复用 Agent 与 SKILL，防重复编题，并保存拒绝、退�
   // 列表视图点击关闭按钮才关闭弹窗。
   env.clickRaw({ examAction: 'close' })
   assert.equal(env.dialog.open, false)
+})
+
+test('删除模拟试卷会清除试卷、解析和作答记录，但保留题库', async () => {
+  const confirms = []
+  const env = fakeExamControllerEnv({
+    agent: {
+      async run() {
+        return { text: JSON.stringify(samplePaper()) }
+      }
+    },
+    confirmDelete: message => {
+      confirms.push(message)
+      return true
+    }
+  })
+  const practiceBefore = JSON.stringify({ QB00001: { input: 'A', right: true } })
+  env.map.set('brainsheet-practice-v1', practiceBefore)
+  env.controller.open()
+  env.clickRaw({ examAction: 'new' })
+  await env.flush()
+  let stored = JSON.parse(env.map.get(EXAM_STORAGE_KEY))
+  assert.equal(stored.length, 1)
+  env.clickRaw({ examAction: 'start', id: stored[0].id })
+  env.clickRaw({ examAction: 'pick', id: 'A' })
+  assert.match(env.body.innerHTML, /交卷并评分/)
+  assert.equal(env.modal.hidden, false)
+
+  env.clickRaw({ examAction: 'delete' })
+  stored = JSON.parse(env.map.get(EXAM_STORAGE_KEY))
+  assert.deepEqual(stored, [])
+  assert.equal(confirms.length, 1)
+  assert.match(confirms[0], /试卷、参考答案与解析、作答记录和成绩/)
+  assert.equal(env.dialog.open, true)
+  assert.match(env.body.innerHTML, /新建模拟考试/)
+  assert.match(env.body.innerHTML, /还没有模拟试卷/)
+  assert.equal(env.map.get('brainsheet-practice-v1'), practiceBefore)
+  assert.equal(env.modal.hidden, true)
+  assert.match(env.notes.join('\n'), /题库和训练记录未受影响/)
+})
+
+test('编题中删除试卷会中止请求且不会复活记录', async () => {
+  let resolveAgent
+  const env = fakeExamControllerEnv({
+    agent: {
+      run() {
+        return new Promise(resolve => { resolveAgent = resolve })
+      }
+    },
+    confirmDelete: () => true
+  })
+  env.controller.open()
+  env.clickRaw({ examAction: 'new' })
+  await env.flush()
+  assert.match(env.body.innerHTML, /正在智能编题/)
+  env.clickRaw({ examAction: 'delete' })
+  assert.deepEqual(JSON.parse(env.map.get(EXAM_STORAGE_KEY)), [])
+  assert.match(env.body.innerHTML, /新建模拟考试/)
+
+  resolveAgent({ text: JSON.stringify(samplePaper()) })
+  await env.flush()
+  assert.deepEqual(JSON.parse(env.map.get(EXAM_STORAGE_KEY)), [])
+  assert.equal(env.dialog.open, true)
+  assert.doesNotMatch(env.body.innerHTML, /是否现在开始考试/)
+  assert.doesNotMatch(env.notes.join('\n'), /模拟试卷已生成/)
 })
 
 test('未配置模型时提示并打开模型配置，不创建编题记录', async () => {

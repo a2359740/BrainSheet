@@ -33,7 +33,11 @@ test('基线清单包含同等学力离散数学与组合数学命题 Skill', ()
     '不得包装成真题',
     '考频只能来自运行时单独提供的考频文件',
     '不编造真题题号、教材页码、考试年份',
-    '分步评分标准'
+    '分步评分标准',
+    '题库原题改写与题型转换',
+    '选择题、填空题可以改为简答题',
+    'sourceQuestionId',
+    '干扰项'
   ]) {
     assert.ok(skill.instructions.includes(phrase), '技能说明缺少：' + phrase)
   }
@@ -62,4 +66,5 @@ test('命题 Skill 随离线构建嵌入并在离线回退时注入系统提示�
   assert.match(prompt, /tdxl-discrete-math-question-writer/)
   assert.match(prompt, /同等学力离散数学与组合数学命题/)
   assert.match(prompt, /4\/6\/16\/14/)
+  assert.match(prompt, /题库原题改写与题型转换/)
 })
