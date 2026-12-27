@@ -82,15 +82,19 @@ const result = answer(db, 'antisymmetry', 'R={(1,2),(2,1)}')
 
 ## 5　考纲练习
 
-`syllabusPlan(cards,items,records,now)` 按 knowledgeId 将题目归入唯一主卡，返回每卡的待训练数 pending、总数 total、优先级 priority 和可选的目标 questionId。各卡的 pending 之和等于全库“待训练”筛选量。尚未解锁的题包含在待训练数内，但不会推荐立即作答。到期或画像分低于 60 为高，有变式或待测为中，其余可练项为低。仅余预约或未解锁题显示待开放，已清空和无自动题时显示横线。此处使用训练进度分级，原有模拟考频只在其他视图使用。
+`syllabusPlan(cards,items,records,now,topicRows,tasks)` 按 knowledgeId 将题目归入唯一主卡，返回每卡的待训练数 pending、总数 total、优先级 priority 和可选的目标 questionId。各卡的 pending 之和等于全库“待训练”筛选量。尚未解锁的题包含在待训练数内，但不会推荐立即作答。到期或画像分低于 60 为高，有变式或待测为中，其余可练项为低。仅余预约或未解锁题显示待开放，已清空或无题时显示横线。
+
+首页传入 practiceOverview 的 rows 和共享的 trainingTasks 结果。题目的 knowledgeId 确定主考纲卡，topicIds 与独立考频文件中的基础卡 ID 取交集。每个关联标签按五年模拟题数计算 F（该点合计除以全库最高合计再乘 100），已测权重为 F × (1 − 掌握度 / 100)。一题取最高权重，不叠加标签。未测、缺频次或全库最高为 0 时权重为空。保留到期复习和已解锁变式的选题顺序，再优先推荐有权重的薄弱练习。卡片先按训练等级排序，同级按目标题权重、模拟题数、待训练数降序，最后按考纲编号升序。悬停可核对来源，sourceId、mockTotal、weight 表示标签、五年模拟题数和权重。缺少 topicRows 的调用只使用进度。
+
+章节进度区分已提交的客观任务、初测和主观自评。客观题先合并路径，再把与路径有相同 sameTaskId 的自由题合并到该路径。完整版 598 道客观题共 508 项任务，其中初测 33 题。跳过和仅查看资料不增加任务完成量。跨卡路径归入初测所属章节，所有涉及的考纲卡共享同一份任务证据。仅有自评的考点标为已自评，仍待客观验证。考点学习情况只列有训练题的考点。
 
 看板跳转时，有目标题则打开该考点的待训练列表，无目标题则进入对应考纲卡。卡片与考点菜单按 code 联动，切换章节按考纲编号前两位筛选。
 
-新版 `loadData(null)` 另含 syllabusCards、comparisons、paths、misconceptions、references。主观题配图在构建时以 SVG 数据地址嵌入，展开解析后显示。完整版 GET /api/practice?written=1 返回 666 道题面，无参数时保留 598 道客观题。主观题通过 PUT /api/practice/{id} 保存 action=rate、revision、input（限 2000 字符）、rating（已掌握、不熟悉、完全不会），写入最新自评和到期时间。自评不产生 first、firstAttempt 或画像分。原有 byId 和 entries 继续管理速览和收藏，新增 courseById 管理考纲卡。完整数据口径见 [DATA.md](DATA.md)。
+新版 `loadData(null)` 另含 syllabusCards、comparisons、paths、misconceptions、references。主观题配图在构建时以 SVG 数据地址嵌入，展开解析后显示。完整版 GET /api/practice?written=1 返回 666 道题面，无参数时保留 598 道客观题。主观题通过 PUT /api/practice/{id} 保存 action=rate、revision、input（限 2000 字符）、rating（已掌握、不熟悉、完全不会），写入最新自评和到期时间。主观题的 action=view 只保存 solutionSeenAt、lastHelpAt 和版本号，后续自评保留这些时间。客观题的 referenceIds 对应 practice-families.json 中跨题型的相同任务，查看解答或自评后再答对应客观题计为 exposed。自评不产生 first、firstAttempt 或画像分。原有 byId 和 entries 继续管理速览和收藏，新增 courseById 管理考纲卡。完整数据口径见 [DATA.md](DATA.md)。
 
 练习视图包含 knowledgeId、topicIds、difficulty、points、stage。分组题含 pathId、nextId、locked、releaseAt、retestId。时间单位为毫秒。locked 为真时只发占位题干和空选项。服务端在写事务内校验阶段，未解锁、分组跳过或独立阶段索取提示均返回 409。离线版使用相同交互规则，完整数据在本地可见，不适合安全考试。
 
-组内首次有效提交保存 stageAt 和 stageScore，后续订正保留原值。初测提交后开放变式，变式首次提交满 24 小时开放复测，首次复测直接记入 retest。自由练习仍按下文的时间规则划分记录。旧题组含历史作答或提示时返回 legacy 标记。首次得分和画像分开显示，画像按组计一票，独立复测替代该组初测，提示后的变式成绩不计入该票。自由练习取最近独立成绩，缺少独立成绩时保留首分。仅看过解析后作答的 exposed 和预留同题不增加独立画像样本。
+组内首次有效提交保存 stageAt 和 stageScore，后续订正保留原值。初测提交后开放变式，变式首次提交满 24 小时开放复测，首次复测直接记入 retest。自由练习仍按下文的时间规则划分记录。旧题组含历史作答或提示时返回 legacy 标记。首次得分和画像分开显示，画像按组计一票，最近一次有效独立复测的 independentScore 替代该组初测，旧记录缺失时回退到阶段分。历史累计正确次数、重做清空的结果、即时订正和提示后的变式均不决定当前复测通过状态。初测、复测提交前收起题内知识卡和学习资料。自由练习取最近独立成绩，缺少独立成绩时保留首分。仅看过解析后作答的 exposed 和预留同题不增加独立画像样本。
 
 result.errorIds 为本次匹配的可能错因。记录 errorCounts 按每次提交中互异的错误编号计数，hintedAttempts 单独计提示后提交。`practiceOverview(items,records,frequency,now)` 返回 rows 和按题号去重的 items。缺考频时 total 与 priority 为 null。到期优先，其次为已解锁变式，再考虑薄弱考点和模拟权重。多卡统计请勿直接相加。
 

@@ -21172,6 +21172,7 @@
   },
   {
     "id": "QB00401",
+    "referenceIds": ["QB00418"],
     "baseId": "QB00401",
     "origin": "original",
     "type": "选择",
@@ -21249,6 +21250,7 @@
   },
   {
     "id": "QB00402",
+    "referenceIds": ["QB00421"],
     "baseId": "QB00402",
     "origin": "original",
     "type": "选择",

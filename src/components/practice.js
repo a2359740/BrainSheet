@@ -1,3 +1,4 @@
+import { trainingTasks } from '#app/content/training'
 import { escapeHtml as esc } from '#app/components/html'
 import { practiceClient, mastery, practiceOverview, independentStats, syllabusPlan, pendingQuestion, ratings } from '#app/core/practice'
 
@@ -57,7 +58,7 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
         <div id="pb-rules" class="pb-extra" hidden>
           <p><b>客观题得分</b>　首次答对得 100 分，每用一级提示减 20 分。答错或跳过得 0 分，重做不改首分。只看解析不计分。</p>
           ${db.trialOnly ? '' : '<p><b>主观题自评</b>　自评后计入已练习，单独统计，不影响正确率、均分或掌握度评分。选“不熟悉”或“完全不会”后 24 小时复习，选“已掌握”后移出计划。</p>'}
-          <p id="pb-policy"><b>分组训练</b>　先做初测，再做变式。首次提交变式 24 小时后解锁新题复测。初测和复测没有提示。每组只计一次，复测成绩替代初测成绩。</p>
+          <p id="pb-policy"><b>分组训练</b>　先做初测，再做变式。首次提交变式 24 小时后解锁新题复测。初测和复测提交前不提供提示和题内知识卡。每组只计一次，以最近一次独立复测成绩替代初测成绩。</p>
           <p><b>同题复习</b>　自由练习中答错、跳过、借助提示作答或只看解析，24 小时后可复习。立即改对仍需复习，到期后独立答对才会移出计划。展开提示会更新最近帮助时间。</p>
           <p><b>掌握度评分</b>　按关联的知识卡汇总，自由练习优先看最近的独立成绩。练习较少时，分数仅供参考。</p>
         </div>
@@ -200,12 +201,12 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
 
   function stats(now = Date.now()) {
     const total = mastery(items,records)
-    const overview = practiceOverview(items,records,db.frequency,now)
+    const tasks = trainingTasks(items,records)
+    const overview = practiceOverview(items,records,db.frequency,now,tasks)
     const rated = items.filter(q=>q.written && records[q.id]?.rating)
     const count = total.count + rated.length
-    // 待训练和练习总量包含自评，章节初测只统计可自动判分的任务。
-    onProfile(syllabusPlan(cards,items,records,now),{...total,count,size:items.length},
-      {questions:items.filter(q=>!q.written),records})
+    const planRows = syllabusPlan(cards,items,records,now,overview.rows,tasks)
+    onProfile(planRows,{...total,count,size:items.length},{questions:items,records,tasks})
     get('count').textContent = count+' / '+items.length
     get('ratings').hidden = !rated.length
     get('ratings').textContent = '主观题自评　'+ratings.map(label=>
@@ -239,12 +240,12 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
       (causes.length ? '　可能错因　'+causes.join('　') : '')
     const profile = Object.entries(groups).map(([id,g]) => ({ id, title:cardByCode.get(id).title,
       self:g.filter(q=>q.written && records[q.id]?.rating).length,
-      score:overview.rows.find(x=>x.topicId===g[0].knowledgeId)?.score, ...mastery(g,records) }))
-      .filter(m => m.count || m.self).sort((a,b) => (a.mean??Infinity)-(b.mean??Infinity))
+      score:planRows.find(x=>x.card.code===id)?.score, ...mastery(g,records) }))
+      .filter(m => m.count || m.self || m.score!=null).sort((a,b) => (a.mean??Infinity)-(b.mean??Infinity))
     const topic = m => `<button data-pb="topic" data-id="${esc(m.id)}">
       <span>${esc(m.title)}</span>${m.self ? '<small>主观题已自评 '+m.self+' 题</small>' : ''}
       ${m.count ? '<small>客观题 '+m.count+' 题 · 首答均分 '+metric(m)+'</small>' : ''}
-      ${m.count ? `<b class="${m.score != null && m.score < 60 ? 'pb-weak' : ''}">掌握度 ${m.score == null ? '待测' : m.score+' 分'}</b>` : ''}
+      ${m.count || m.score!=null ? `<b class="${m.score != null && m.score < 60 ? 'pb-weak' : ''}">掌握度 ${m.score == null ? '待测' : m.score+' 分'}</b>` : ''}
       ${m.count === 1 ? '<small>再练几题，看看是否掌握</small>' : ''}</button>`
     const expanded = get('profile').querySelector('details')?.open
     get('profile').innerHTML = profile.length ? topic(profile[0]) + (profile.length > 1
@@ -258,7 +259,7 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
     if (mode === 'trial') return q.trial
     if (mode === 'new') return q.written ? !r?.rating : !r?.first
     if (mode === 'wrong' && q.written) return r?.rating==='完全不会'
-    if (mode === 'wrong') return (r?.result || r?.first)?.right === false
+    if (mode === 'wrong') return (r?.lastRight ?? r?.result?.right ?? r?.first?.right) === false
     if (q.stage === 'retest' && !r?.first && q.releaseAt != null && ['due','plan'].includes(mode))
       return mode === 'plan' || !q.locked
     if (mode === 'plan') return r?.due != null
@@ -329,6 +330,18 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
     cancelReview?.()
     cancelReview = null
     const q = selected
+    const testing = q && !q.locked && ['initial','retest'].includes(q.stage) && !records[q.id]?.result
+    const study = root.querySelector('[aria-controls="pb-resources"]')
+    // 翻看考纲卡时可能自动选中初测题，保留卡片导航，进入作答后再收起资料。
+    const browsing = testing && !get('resources').hidden && get('syllabus').open
+    study.disabled = !!testing && !browsing
+    study.title = study.disabled ? '独立作答期间，提交后可查阅学习资料' : ''
+    if (browsing) {
+      get('card').innerHTML='<strong>'+short(q)+' · '+stages[q.stage]+'</strong> '+
+        '<button data-pb="begin">收起资料并独立作答</button>'
+      return
+    }
+    if (testing) setPanel(get('resources'),false)
     if (!q) {
       const card=cardByCode.get(get('code').value)
       get('card').textContent=card && !groups[card.code]
@@ -365,7 +378,7 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
         (result?'':'<p>2 / 2　选择能支持正确结论的理由</p>') : ''
     const choices = (r.choices || q.options || []).map(o =>
       `<button class="pb-choice" data-pb="pick" data-id="${o.id}" aria-pressed="${answer.includes(o.id)}" ${result?'disabled':''}><b>${o.id}</b>${esc(o.text)}</button>`).join('')
-    const tags = linked(q).map(t =>
+    const tags = testing ? '独立作答，提交后可查看关联知识卡' : linked(q).map(t =>
       `<a href="#detail" data-open="${esc(t.id)}" aria-haspopup="dialog">#${esc(t.title)}</a>`
     ).join(' ')
     const info = result ? `<div class="pb-result ${result.right?'':'pb-wrong'}" role="status">
@@ -380,7 +393,7 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
       ${pathBar(q)}
       ${q.pendingReview?'<small>第四轮修订 · 待复审</small>':q.trialHold==='review'?'<small>暂未纳入优先试练</small>':''}
       ${q.previousSeen?'<small>已接触旧版题目，保留原记录。</small>':''}
-      ${!result && r.solutionSeenAt!=null && !r.first?'<small>已看过解析 · 本次不计入独立首答</small>':''}
+      ${!q.written && !result && r.solutionSeenAt!=null && !r.first?'<small>已看过解析 · 本次不计入独立首答</small>':''}
       <h2>${esc(q.stem)}</h2>
       ${q.written ? writtenAnswer(q,references.get(q.id),r,drafts.get(q.id)) : `${reasoning}
       ${pending ? '' : choices || `<input id="pb-answer" maxlength="200" aria-label="填写答案" value="${esc(answer)}" placeholder="填写 ${q.blanks} 个非负整数，多空用逗号分隔" ${result?'disabled':''}>`}
@@ -397,13 +410,13 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
       ${r.due?'<p class="pb-caption">安排复习 '+date(r.due)+'</p>':''}
       <div class="pb-knowledge-links" role="group" aria-label="关联知识卡">
         ${tags}
-        <a href="#pb-syllabus" data-pb="study">查看考纲卡</a>
+        ${testing ? '' : '<a href="#pb-syllabus" data-pb="study">查看考纲卡</a>'}
       </div>
       <div class="pb-row pb-nav"><button data-pb="prev">上一题</button>
         <small></small><button data-pb="next">下一题</button></div>`
     updateNavigation()
     if (q.written) {
-      cancelReview = bindWritten(get('card'),references.get(q.id),drafts,reviewWritten)
+      cancelReview = bindWritten(get('card'),references.get(q.id),drafts,reviewWritten,()=>save('view'))
       return
     }
     if (pending) get('reason').oninput=e=>{
@@ -424,6 +437,11 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
       if (action === 'submit') body.input = input
       if (action==='reason') body.input=drafts.get(id)
       records[id] = await client.save(id,body)
+      // 保留主观题草稿和输入焦点。查看失败时不展示参考答案。
+      if (selected.written && action==='view') {
+        get('notice').textContent=''
+        return true
+      }
       if (['reason','view','skip','retry','rate'].includes(action)) drafts.delete(id)
       if ((selected.pathId && action === 'submit') || selected.sameTaskId) await refresh()
       if (action === 'retry') input = ''
@@ -467,9 +485,14 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
       return
     }
     if (pb === 'reload') return open()
+    if (pb === 'begin') {
+      setPanel(get('resources'),false)
+      return draw()
+    }
     if (pb === 'toggle') {
       const panel = root.querySelector('#'+button.getAttribute('aria-controls'))
       setPanel(panel,panel.hidden)
+      if (panel===get('resources') && panel.hidden && get('card').querySelector('[data-pb="begin"]')) draw()
       return
     }
     if (pb === 'reset' || pb === 'topic' || pb === 'filter') {
@@ -506,7 +529,13 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
       for (const b of root.querySelectorAll('.pb-choice')) b.setAttribute('aria-pressed',String(input.includes(b.dataset.id)))
     } else save(pb)
   }
-  function showTarget(target,fromBoard=false,code) {
+  function showTarget(target,fromBoard=false,code,stage) {
+    if (stage==='initial' && !db.trialOnly) {
+      resetFilters()
+      setPanel(get('resources'),false)
+      get('stage').value=stage
+      selected=undefined
+    }
     const q = items.find(x => x.id === target)
     const card = code ? [...db.courseById.values()].find(item => item.code === code)
       : db.courseById.get(q?.knowledgeId ?? target)
@@ -523,13 +552,13 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
     stats()
     filter()
   }
-  async function open(target, code) {
+  async function open(target, code, stage) {
     if (busy) return
     if (items) {
       if (items.some(q => q.locked && q.releaseAt != null && q.releaseAt <= Date.now())) {
         try { await refresh() } catch { get('notice').textContent = '刷新失败，请重试';return }
       }
-      showTarget(target,true,code)
+      showTarget(target,true,code,stage)
       return
     }
     busy = true
@@ -540,7 +569,7 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
       items = data.items.sort((a,b) => a.syllabusId.localeCompare(b.syllabusId)||a.id.localeCompare(b.id))
       groups = Object.groupBy(items,q => q.syllabusId)
       setup()
-      showTarget(target,true,code)
+      showTarget(target,true,code,stage)
     } catch {
       items = null
       root.innerHTML = '<p role="alert">题库或进度读取失败，请检查后重试。 <button data-pb="reload">重新加载</button></p>'

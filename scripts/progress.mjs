@@ -33,7 +33,7 @@ export function openProgress(filename) {
       db.exec('BEGIN IMMEDIATE')
       try {
         const records = {}
-        const ids=new Set([q.id,q.previousId,q.reviewedId,...(q.sameTaskIds??[])])
+        const ids=new Set([q.id,q.previousId,q.reviewedId,...(q.sameTaskIds??[]),...(q.referenceIds??[])])
         if (path) for (const id of [path.initial,path.variant,path.retest]) ids.add(id)
         for (const id of ids) {
           if (!id) continue

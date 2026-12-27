@@ -74,7 +74,7 @@ export function mount(data, services = {}) {
     if (guideDialog.open) paintGuide()
     const listHeight = panel.querySelector('.recommend-list')?.getBoundingClientRect().height
     const topics = db.syllabusCards
-    panel.innerHTML = pendingPanel(topics,plan,expanded ? topics.length : 3)
+    panel.innerHTML = pendingPanel(topics,plan,expanded ? topics.length : 3,db.byId)
     panel.classList.toggle('expanded',expanded)
     if (expanded && listHeight !== undefined) {
       panel.querySelector('.recommend-list').style.height = listHeight + 'px'
@@ -211,7 +211,7 @@ export function mount(data, services = {}) {
     paintNav(active ? 'coach' : state.mode)
     if (active) {
       back.lastElementChild.textContent = {board:'返回看板',pairs:'返回易混辨析',saved:'返回我的收藏'}[state.mode]
-      practice.open(history.state?.questionId,history.state?.code)
+      practice.open(history.state?.questionId,history.state?.code,history.state?.stage)
     } else paintPending()
     window.scrollTo(0,active ? 0 : boardScroll)
     const focus = active ? get('coach-title') : entry
@@ -255,7 +255,7 @@ export function mount(data, services = {}) {
     if (d.coach === 'open' || d.openCoach) {
       if (training.hidden) {
         if (dialog.open) dialog.close()
-        history.pushState({fromBoard:true,questionId:d.value},'','#training')
+        history.pushState({fromBoard:true,questionId:d.value,stage:d.stage},'','#training')
         syncPage()
       }
     } else if (d.coach === 'topic') {

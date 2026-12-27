@@ -1,5 +1,5 @@
 import { ProgressError, RETEST_DELAY } from '#app/core/attempts'
-import { stageInfo, checkStage, profileScore } from '#app/content/training'
+import { stageInfo, checkStage, profileScore, trainingTasks } from '#app/content/training'
 
 import { startReason, gradeReason, reasonView } from '#app/core/reasoning'
 
@@ -74,12 +74,16 @@ function recoverDue(q,record) {
 export function advance(q, previous, body, now, info = {}) {
   checkStage(info,body)
   if (q.answer.mode === 'reference') {
+    if (body?.action==='view' && Object.keys(body).every(k=>['revision','action'].includes(k))) {
+      if (body.revision !== (previous?.revision ?? 0)) throw new ProgressError(409,'进度已更新，请刷新页面')
+      return { ...previous, revision:body.revision+1, solutionSeenAt:previous?.solutionSeenAt ?? now, lastHelpAt:now }
+    }
     if (body?.action !== 'rate' || !ratings.includes(body.rating) ||
         typeof body.input !== 'string' || body.input.length > 2000 ||
         Object.keys(body).some(k=>!['action','revision','input','rating'].includes(k)))
       throw new ProgressError(400,'请选择自评等级，答案限 2000 字')
     if (body.revision !== (previous?.revision ?? 0)) throw new ProgressError(409,'进度已更新，请刷新页面')
-    return { revision:body.revision+1, rating:body.rating, input:body.input.trim(), ratedAt:now,
+    return { ...previous, revision:body.revision+1, rating:body.rating, input:body.input.trim(), ratedAt:now,
       due:body.rating==='已掌握' ? null : now+RETEST_DELAY }
   }
   const old = recoverDue(q,previous) || { revision:0, level:0 }
@@ -201,20 +205,20 @@ export function independentStats(items, records) {
 }
 
 // 题目可关联多张知识卡。每张卡按关联题汇总，训练总分仍按题去重。
-export function practiceOverview(items, records, frequency, now) {
+export function practiceOverview(items, records, frequency, now, tasks=trainingTasks(items,records)) {
   const groups = new Map()
   for (const q of items) for (const id of q.topicIds) {
     if (!groups.has(id)) groups.set(id,[])
     groups.get(id).push(q)
   }
   const counts = Object.entries(frequency.counts).map(([id,a]) => [id,a.reduce((s,n)=>s+n,0)])
-  const max = Math.max(1,...counts.map(([,n])=>n))
+  const max = Math.max(0,...counts.map(([,n])=>n))
   const rows = [], candidates = []
   const totals = new Map(counts)
   for (const [topicId,group] of groups) {
     const total = totals.get(topicId) ?? null
-    const score = profileScore(group,records)
-    const priority = total == null ? null : 100*total/max*(1-(score ?? 0)/100)
+    const score = profileScore(group,records,tasks)
+    const priority = total == null || !max || score==null ? null : 100*total/max*(1-score/100)
     const errorCounts = {}
     let hintedAttempts = 0
     for (const q of group) {
@@ -246,7 +250,12 @@ export function pendingQuestion(q,record) {
   return !record?.first || record.due!=null
 }
 
-export function syllabusPlan(cards,items,records,now) {
+export function syllabusPlan(cards,items,records,now,topicRows=[],tasks=trainingTasks(items,records)) {
+  // 按题库的基础知识标签映射到考纲卡。同一题取最高权重，不累加重复标签。
+  const topics = new Map(topicRows.filter(t=>t.total!=null).map(t=>[t.topicId,t]))
+  const compare = (a,b)=>(b.priority ?? -1)-(a.priority ?? -1) ||
+    b.total-a.total || a.topicId.localeCompare(b.topicId)
+  const weight = q=>q.topicIds?.map(id=>topics.get(id)).filter(Boolean).sort(compare)[0]
   const groups=Object.groupBy(items,q=>q.knowledgeId)
   return cards.map(card=>{
     const group=groups[card.id] || []
@@ -254,16 +263,22 @@ export function syllabusPlan(cards,items,records,now) {
     const live=pending.filter(q=>!q.locked)
     const review=live.find(q=>(records[q.id]?.due!=null && records[q.id].due<=now) || (q.stage==='retest' && !records[q.id]?.first))
     const fresh=live.filter(q=>!records[q.id]?.first && records[q.id]?.due==null)
+    const weights=new Map(fresh.map(q=>[q,weight(q)]))
+    fresh.sort((a,b)=>(weights.get(b)?.priority ?? -1)-(weights.get(a)?.priority ?? -1))
     const variant=fresh.find(q=>q.stage==='variant')
-    const next=review || variant || fresh.find(q=>q.trial) || fresh.find(q=>q.stage==='initial') ||
+    const focus=fresh.find(q=>weights.get(q)?.priority>0 && !q.trialHold && !q.pendingReview)
+    const next=review || variant || focus || fresh.find(q=>q.trial) || fresh.find(q=>q.stage==='initial') ||
       fresh.find(q=>!q.trialHold && !q.pendingReview) || fresh[0]
-    const score=profileScore(group,records)
+    const score=profileScore(group,records,tasks)
+    const source=next && weight(next)
     const weak=score!=null && score<60
     const priority=!next ? (pending.length?'待开放':'—') : review || weak ? '高' : variant || score==null ? '中' : '低'
     const rank=review?0:!next?(pending.length?5:group.length?6:7):weak?1:variant?2:score==null?3:4
-    return {card,pending:pending.length,total:group.length,priority,rank,questionId:next?.id,
+    return {card,pending:pending.length,total:group.length,priority,rank,questionId:next?.id,score,
+      sourceId:source?.topicId, mockTotal:source?.total ?? null, weight:source?.priority ?? null,
       action:review?'到期复习':variant?'做变式':next?'去训练':pending.length?'看计划':group.length?'看考点':'去自查'}
-  }).sort((a,b)=>a.rank-b.rank || b.pending-a.pending || a.card.code.localeCompare(b.card.code))
+  }).sort((a,b)=>a.rank-b.rank || (b.weight ?? -1)-(a.weight ?? -1) ||
+    (b.mockTotal ?? -1)-(a.mockTotal ?? -1) || b.pending-a.pending || a.card.code.localeCompare(b.card.code))
 }
 
 export function practiceClient(offline, paths = [], trialOnly = false, references = []) {

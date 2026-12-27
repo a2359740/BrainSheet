@@ -410,7 +410,7 @@ aside {
 .status-dot.weak {
   background:#ef5b5b;
 }
-.status-dot.untested {
+.status-dot.rated,.status-dot.untested {
   background:#9aa4b2;
 }
 #cycle {
