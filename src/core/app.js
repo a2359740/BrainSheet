@@ -44,10 +44,14 @@ export function mount(data, services = {}) {
   const ask = (id,q) => answer(db,id,q)
 
   const practiceData = embeddedJson('practice-data')
+  // 章节沿用能力训练使用的考纲章节，题库没有题目的章节也保留（显示 0 题）。
+  const coachChapters = [...new Map(db.syllabusCards.map(t => [t.code.slice(0,2),t.section])).entries()]
+    .sort((a,b) => a[0].localeCompare(b[0]))
+    .map(([code,title]) => ({ code, title }))
   const guideDialog = get('guide-dialog')
   let guidePageIndex = 0
   let plan
-  let progressData = { questions:practiceData ?? [], records:{} }
+  let progressData = { questions:practiceData ?? [], records:{}, chapters:coachChapters }
   let expanded = false
   let progressExpanded = false
   function paintGuide(page = guidePageIndex) {
@@ -102,7 +106,7 @@ export function mount(data, services = {}) {
   get('guide-next').onclick = () => paintGuide(guidePageIndex + 1)
   const practice = mountPractice(get('practice'),practiceData,db,(next,total,detail) => {
     plan = next
-    if (detail) progressData = detail
+    if (detail) progressData = { ...detail, chapters:coachChapters }
     const count = get('coach-count')
     count.hidden = !total.count
     count.textContent = total.count+'/'+total.size

@@ -1,16 +1,17 @@
 import { escapeHtml as esc } from '#app/components/html'
 
-// 章节与总量都来自题库：module 决定有哪些章节，题目数决定总量。
+// 章节来自能力训练使用的考纲章节（10 章），题库题目按考纲编号归档。
 const chapterIds = {
-  '图论基础':'graph-basics',
-  '代数系统':'algebra',
-  '命题逻辑':'propositional',
-  '集合与关系':'relations',
-  '树与平面图':'trees',
-  '排列组合':'combinatorics',
-  '谓词逻辑':'predicate',
-  '母函数与递推':'recurrence',
-  '容斥与计数':'inclusion'
+  '01':'propositional',
+  '02':'predicate',
+  '03':'relations',
+  '04':'graph-basics',
+  '05':'trees',
+  '06':'algebra',
+  '07':'combinatorics',
+  '08':'recurrence',
+  '09':'inclusion',
+  '10':'polya'
 }
 const statusMeta = {
   passed:{ label:'独立通过', color:'绿色' },
@@ -62,33 +63,35 @@ function chapterStatus(statuses) {
   return 'passed'
 }
 
-// 章节来自题库 module，题库增减章节时列表和总数同步变化。
 function chapterList(progress) {
   const questions = progress?.questions ?? []
   const records = progress?.records ?? {}
-  const rows = new Map()
+  const chapters = progress?.chapters?.length
+    ? progress.chapters
+    : [...new Set(questions.map(q => q.module))].map(title => ({ code:null, title }))
+  const rows = chapters.map(({ code, title }) => ({
+    id:chapterIds[code] ?? chapterIds[title] ?? code ?? title,
+    code, title, total:0, done:0, statuses:[]
+  }))
+  const byCode = new Map(rows.filter(r => r.code).map(r => [r.code,r]))
+  const rowOf = q => byCode.get(String(q.syllabusId ?? '').slice(0,2)) ?? rows.find(r => r.title === q.module)
   for (const q of questions) {
-    if (!rows.has(q.module)) {
-      rows.set(q.module,{ id:chapterIds[q.module] ?? q.module, title:q.module, total:0, done:0,
-        statuses:[], prefix:Number(String(q.syllabusId ?? '').split('-')[0]) || 99 })
-    }
-    const row = rows.get(q.module)
+    const row = rowOf(q)
+    if (!row) continue
     row.total++
     if (records[q.id]?.first?.submittedAt != null) row.done++
   }
   for (const task of tasks(questions)) {
-    const row = rows.get(task.module)
+    const row = rowOf(task.questions[0])
     if (!row) continue
     const status = taskStatus(task, records)
     if (status !== 'untested') row.statuses.push(status)
   }
-  return [...rows.values()]
-    .sort((a,b) => a.prefix - b.prefix || a.title.localeCompare(b.title,'zh'))
-    .map(row => ({
-      ...row,
-      percent:row.total ? round(row.done / row.total * 100) : 0,
-      status:chapterStatus(row.statuses)
-    }))
+  return rows.map(row => ({
+    ...row,
+    percent:row.total ? round(row.done / row.total * 100) : 0,
+    status:chapterStatus(row.statuses)
+  }))
 }
 
 export function chapterCount(progress) {

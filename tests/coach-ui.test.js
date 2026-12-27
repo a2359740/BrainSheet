@@ -14,18 +14,22 @@ const attempt = (right,extra = {}) => ({
 })
 
 const initial = (right = true,extra) => ({ [stage('path-QB00021','initial').id]:attempt(right,extra) })
-const progress = records => ({ questions, records })
+const chapters = [...new Map(db.syllabusCards.map(t => [t.code.slice(0,2),t.section])).entries()]
+  .sort((a,b) => a[0].localeCompare(b[0]))
+  .map(([code,title]) => ({ code, title }))
+const progress = records => ({ questions, records, chapters })
 
 test('章节与总量都按题库展示，未测试均为灰色', () => {
-  assert.equal(chapterCount(progress({})),9)
-  const html = chapterProgress(progress({}),9)
-  assert.equal((html.match(/class="profile-topic"/g) ?? []).length,9)
-  assert.equal((html.match(/data-status="untested"/g) ?? []).length,9)
+  assert.equal(chapterCount(progress({})),10)
+  const html = chapterProgress(progress({}),chapterCount(progress({})))
+  assert.equal((html.match(/class="profile-topic"/g) ?? []).length,10)
+  assert.equal((html.match(/data-status="untested"/g) ?? []).length,10)
   assert.match(html,/已完成 0 题/)
   assert.match(html,/共 598 题/)
-  for (const title of ['图论基础','代数系统','命题逻辑','集合与关系','树与平面图','排列组合','谓词逻辑','母函数与递推','容斥与计数']) {
+  for (const title of ['命题逻辑','集合与关系','图论','树、平面图','代数结构','排列与组合','母函数','容斥原理','Polya 定理']) {
     assert.match(html,new RegExp(title))
   }
+  assert.match(html,/data-chapter="polya"[\s\S]*?<b>0<\/b><span>\/ 0/)
   assert.match(html,/data-chapter="relations"[\s\S]*?<b>0<\/b><span>\/ 110/)
   assert.match(html,/data-chapter="graph-basics"[\s\S]*?<b>0<\/b><span>\/ 41/)
 })
@@ -65,17 +69,18 @@ test('存在未解决错误显示红色，独立复测正确显示绿色', () =>
 test('章节列表默认三项，需要时可渲染全部章节', () => {
   const data = progress({})
   assert.equal((chapterProgress(data).match(/class="profile-topic"/g) ?? []).length,3)
-  assert.equal((chapterProgress(data,chapterCount(data)).match(/class="profile-topic"/g) ?? []).length,9)
+  assert.equal((chapterProgress(data,chapterCount(data)).match(/class="profile-topic"/g) ?? []).length,10)
 })
 
-test('题库增减章节时章节数与列表同步变化', () => {
+test('章节随能力训练章节变化，题库没有题目的章节显示 0 题', () => {
   const sample = questions.filter(q => q.module === '命题逻辑' || q.module === '集合与关系')
-  const data = { questions:sample, records:{} }
+  const two = chapters.filter(c => c.code === '01' || c.code === '03')
+  const data = { questions:sample, records:{}, chapters:two }
   assert.equal(chapterCount(data),2)
   const html = chapterProgress(data,9)
   assert.equal((html.match(/class="profile-topic"/g) ?? []).length,2)
   assert.match(html,/共 242 题/)
-  assert.doesNotMatch(html,/图论基础/)
+  assert.doesNotMatch(html,/图论/)
 })
 
 test('说明卡默认展示四个考点，状态来自训练记录', () => {
