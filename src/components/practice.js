@@ -23,6 +23,7 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
   const errors = new Map(db.misconceptions.map(m => [m.id,m]))
   const key = db.trialOnly ? 'brainsheet-trial-stars-v3' : 'brainsheet-practice-stars'
   let items, records, groups, selected, input = '', rows = [], busy = false
+  let reviewTimer, nextReview = Infinity, checkingRelease = false, retryReleaseAt = 0
   let stars = new Set()
   const drafts=new Map()
   try { stars = new Set(JSON.parse(localStorage.getItem(key) || '[]')) } catch {}
@@ -45,7 +46,7 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
           <button data-pb="filter" data-id="plan"><span>待复习</span><strong id="pb-plan"></strong></button>
           <button data-pb="filter" data-id="wrong"><span>错题与跳过</span><strong id="pb-wrong"></strong></button>
         </div>
-        <div class="pb-row pb-review"><b>复习计划</b><span id="pb-due"></span>
+        <div class="pb-row pb-review"><b>复习计划</b><span id="pb-due" role="status"></span>
           <button data-pb="filter" data-id="due" hidden>开始复习 →</button>
         </div>
         <div id="pb-detail" class="pb-extra" hidden>
@@ -138,13 +139,72 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
     for (const k of ['module','type','state','search','stage','difficulty','error']) get(k).value=''
     setCodes()
   }
-  function stats() {
+  // 只在下一次复习或解锁时唤醒。浏览器休眠、后台限时后，回到页面立即补查。
+  function scheduleReview(now) {
+    clearTimeout(reviewTimer)
+    nextReview = Infinity
+    for (const q of items) {
+      const due = records[q.id]?.due
+      if (due > now) nextReview = Math.min(nextReview,due)
+      if (q.locked && q.releaseAt != null) {
+        // 服务端仍未开放或暂时离线时，避免在到期点循环请求。
+        nextReview = Math.min(nextReview,Math.max(q.releaseAt,retryReleaseAt))
+      }
+    }
+    if (Number.isFinite(nextReview))
+      reviewTimer = setTimeout(checkReview,Math.max(0,Math.min(nextReview-Date.now(),2147483647)))
+  }
+  async function checkReview() {
+    if (!items || checkingRelease || !Number.isFinite(nextReview)) return
+    clearTimeout(reviewTimer)
+    if (busy) {
+      reviewTimer = setTimeout(checkReview,250)
+      return
+    }
+    const now = Date.now()
+    if (now < nextReview) return scheduleReview(now)
+    const unlock = items.filter(q=>q.locked && q.releaseAt!=null && q.releaseAt<=now && now>=retryReleaseAt)
+    let redraw = false
+    if (unlock.length) {
+      // 解锁后的题面只能由题库返回。只更新仍锁定的题，不覆盖并发保存的进度。
+      checkingRelease = true
+      try {
+        const data = await client.load()
+        const available = new Map(data.items.filter(q=>!q.locked).map(q=>[q.id,q]))
+        for (const q of unlock) {
+          if (!q.locked || !available.has(q.id)) continue
+          Object.assign(q,available.get(q.id))
+          if (q===selected || q.id===selected?.nextId) redraw = true
+        }
+      } catch {
+        get('notice').textContent = '暂时无法确认题目是否解锁，稍后会自动重试。'
+      } finally {
+        retryReleaseAt = unlock.some(q=>q.locked) ? Date.now()+30000 : 0
+        checkingRelease = false
+      }
+    }
+    const current = Date.now()
+    stats(current)
+    // 保留正在输入的答案、光标和展开的解析。
+    updateRows(current)
+    if (!selected && rows.length) select(rows.find(q=>!q.locked) || rows[0])
+    else {
+      renderList()
+      if (redraw) draw()
+      else updateNavigation()
+    }
+  }
+  window.addEventListener('focus',checkReview)
+  window.addEventListener('pageshow',checkReview)
+  document.addEventListener('visibilitychange',()=>{ if (!document.hidden) checkReview() })
+
+  function stats(now = Date.now()) {
     const total = mastery(items,records)
-    const overview = practiceOverview(items,records,db.frequency,Date.now())
+    const overview = practiceOverview(items,records,db.frequency,now)
     const rated = items.filter(q=>q.written && records[q.id]?.rating)
     const count = total.count + rated.length
     // 待训练和练习总量包含自评，章节初测只统计可自动判分的任务。
-    onProfile(syllabusPlan(cards,items,records,Date.now()),{...total,count,size:items.length},
+    onProfile(syllabusPlan(cards,items,records,now),{...total,count,size:items.length},
       {questions:items.filter(q=>!q.written),records})
     get('count').textContent = count+' / '+items.length
     get('ratings').hidden = !rated.length
@@ -161,7 +221,7 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
       return attempts ? `<span>${label} <b>${sum('correct')}/${attempts}</b></span>` : ''
     }).join('') || '还没有提交记录。'
     const plan = items.filter(q => matches(q,'plan'))
-    const due = plan.filter(q => matches(q,'due')).length
+    const due = plan.filter(q => matches(q,'due',now)).length
     const wrong = items.filter(q => matches(q,'wrong')).length
     get('plan').textContent = plan.length+' 题'
     get('wrong').textContent = wrong+' 题'
@@ -171,6 +231,7 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
     get('due').textContent = due ? due+' 题已到期' : plan.length
       ? '下次复习时间 '+date(Math.min(...plan.map(q => records[q.id]?.due ?? q.releaseAt)))
       : '暂无待复习题目'
+    scheduleReview(now)
     const all = Object.values(records)
     const counts = db.misconceptions.map(m => [m.name,all.reduce((sum,r)=>sum+(r.errorCounts?.[m.id]||0),0)])
     const causes = counts.filter(([,n])=>n).map(([label,n])=>label+' '+n+' 次')
@@ -190,7 +251,7 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
       ? `<details ${expanded ? 'open' : ''}><summary>查看其余 ${profile.length-1} 个考点</summary>${profile.slice(1).map(topic).join('')}</details>` : '')
       : '完成第一题后查看考点成绩'
   }
-  function matches(q,mode) {
+  function matches(q,mode,now) {
     const r = records[q.id]
     if (mode === 'pending') return pendingQuestion(q,r)
     if (mode === 'star') return stars.has(q.id)
@@ -201,29 +262,37 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
     if (q.stage === 'retest' && !r?.first && q.releaseAt != null && ['due','plan'].includes(mode))
       return mode === 'plan' || !q.locked
     if (mode === 'plan') return r?.due != null
-    if (mode === 'due') return r?.due != null && r.due <= Date.now()
+    if (mode === 'due') return r?.due != null && r.due <= now
     return true
   }
-  function filter() {
+  function updateRows(now = Date.now()) {
     const query = get('search').value.trim().toLowerCase()
     rows = items.filter(q => (!get('module').value || q.syllabusId.startsWith(get('module').value+'-')) &&
       (!get('code').value || q.syllabusId === get('code').value) &&
       (!get('stage').value || q.stage === get('stage').value) &&
       (!get('difficulty').value || q.difficulty === get('difficulty').value) &&
       (!get('error').value || records[q.id]?.errorCounts?.[get('error').value]) &&
-      (!get('type').value || type(q) === get('type').value || (q.written && get('type').value==='written')) && matches(q,get('state').value) &&
+      (!get('type').value || type(q) === get('type').value || (q.written && get('type').value==='written')) && matches(q,get('state').value,now) &&
       (!query || [q.id,q.stem,q.syllabusId,q.syllabusTitle,cardByCode.get(q.syllabusId).title,...linked(q).map(t => t.title)].join(' ').toLowerCase().includes(query)))
+  }
+  function filter() {
+    updateRows()
     select(rows.includes(selected) ? selected : rows.find(x=>!x.locked) || rows[0])
   }
   function select(q) {
     if (selected !== q) input = ''
     selected = q
     get('notice').textContent = ''
+    renderList()
+    draw()
+  }
+  function renderList() {
     get('found').textContent = rows.length+' 道题'
+    root.querySelector('[data-pb="random"]').disabled = !rows.some(x=>!x.locked)
     get('list').innerHTML = rows.map(x => {
       const r = records[x.id]
       const mark = esc(r?.rating || '') || (r?.result ? r.result.right ? '✓' : '×' : r?.level ? 'P'+r.level : '')
-      return `<button data-pb="select" data-id="${esc(x.id)}" aria-pressed="${q === x}">
+      return `<button data-pb="select" data-id="${esc(x.id)}" aria-pressed="${selected === x}">
         <small>${short(x)} · ${stages[x.stage]} · ${esc(type(x))}　${stars.has(x.id)?'★ ':''}${mark}</small>
         <span>${esc(x.stem.slice(0,60))}</span></button>`
     }).join('')
@@ -233,7 +302,15 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
       if (active.offsetTop < list.scrollTop || active.offsetTop+active.offsetHeight > list.scrollTop+list.clientHeight)
         list.scrollTop = active.offsetTop - list.clientHeight/3
     }
-    draw()
+  }
+  function updateNavigation() {
+    const nav = get('card').querySelector('.pb-nav')
+    if (!nav) return
+    const index = rows.indexOf(selected)
+    nav.querySelector('[data-pb="prev"]').disabled = index <= 0
+    nav.querySelector('[data-pb="next"]').disabled = index+1 >= rows.length
+    nav.querySelector('small').textContent = index >= 0 ? (index+1)+' / '+rows.length
+      : rows.length ? '本题已移出列表 · 还剩 '+rows.length+' 道题' : '当前列表已清空'
   }
   function pathBar(q) {
     if (q.repeatOf) return '<p>同任务复习，不计入独立首答。'+(q.locked ?
@@ -277,7 +354,6 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
       .map(m=>'<p>可能错因　'+esc(m.name)+' · '+esc(m.strategy)+'</p>').join('')
     const guided = q.stage === 'practice' || q.stage === 'variant'
     const answer = result?.input ?? input
-    const index = rows.indexOf(q)
     const pending=q.type==='判断推理' && !r.reason && !result
     const draft=drafts.get(q.id) || {text:'',verdict:''}
     const reasoning=pending ? `
@@ -323,8 +399,9 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
         ${tags}
         <a href="#pb-syllabus" data-pb="study">查看考纲卡</a>
       </div>
-      <div class="pb-row pb-nav"><button data-pb="prev" ${index<=0?'disabled':''}>上一题</button>
-        <small>${index+1} / ${rows.length}</small><button data-pb="next" ${index===rows.length-1?'disabled':''}>下一题</button></div>`
+      <div class="pb-row pb-nav"><button data-pb="prev">上一题</button>
+        <small></small><button data-pb="next">下一题</button></div>`
+    updateNavigation()
     if (q.written) {
       cancelReview = bindWritten(get('card'),references.get(q.id),drafts,reviewWritten)
       return
@@ -350,8 +427,10 @@ export function mountPractice(root, offline, db, onProfile, reviewWritten) {
       if (['reason','view','skip','retry','rate'].includes(action)) drafts.delete(id)
       if ((selected.pathId && action === 'submit') || selected.sameTaskId) await refresh()
       if (action === 'retry') input = ''
-      stats()
-      // 筛选结果留在当前题，避免提交后答案解析立刻消失。
+      const now = Date.now()
+      stats(now)
+      // 列表应用最新筛选，左侧仍保留本题的反馈和解析。
+      updateRows(now)
       select(selected)
     } catch (e) {
       get('notice').textContent = e.message || '保存失败，请重试'
