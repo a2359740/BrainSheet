@@ -1,7 +1,7 @@
 import { escapeHtml as esc } from '#app/components/html'
 import { ratings } from '#app/core/practice'
 
-// 草稿在本次训练中按题保留。只有用户自评会写入进度。
+// 草稿在本次训练中按题保留。查看解析只记接触时间，自评时再保存文字答案。
 export function writtenAnswer(q, reference, record, draft) {
   const editing = !record.rating || draft != null
   const text = editing ? draft?.text ?? '' : record.input
@@ -30,7 +30,7 @@ export function writtenAnswer(q, reference, record, draft) {
     <p class="pb-caption">${editing ? '选择后保存答案和自评。未掌握的题将在 24 小时后提醒复习。' : '已保存 · '+record.rating} 自评不计入客观题得分。</p>`
 }
 
-export function bindWritten(panel, reference, drafts, reviewWritten) {
+export function bindWritten(panel, reference, drafts, reviewWritten, recordView) {
   const input = panel.querySelector('#pb-written')
   const feedback = panel.querySelector('#pb-feedback')
   const review = panel.querySelector('[data-pb="review"]')
@@ -46,7 +46,8 @@ export function bindWritten(panel, reference, drafts, reviewWritten) {
     feedback.textContent = ''
     review.disabled = !input.value.trim()
   }
-  toggle.onclick = () => {
+  toggle.onclick = async () => {
+    if (solution.hidden && !await recordView()) return
     solution.hidden = !solution.hidden
     toggle.setAttribute('aria-expanded',String(!solution.hidden))
     toggle.textContent = solution.hidden ? '查看解析' : '收起解析'
