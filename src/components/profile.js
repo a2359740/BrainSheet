@@ -79,7 +79,8 @@ function chapterList(progress) {
     const row = rowOf(q)
     if (!row) continue
     row.total++
-    if (records[q.id]?.first?.submittedAt != null) row.done++
+    const record = records[q.id]
+    if (record?.first?.submittedAt != null || record?.rating) row.done++
   }
   for (const task of tasks(questions)) {
     const row = rowOf(task.questions[0])
