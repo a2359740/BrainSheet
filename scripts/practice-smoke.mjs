@@ -91,6 +91,52 @@ async function checkPractice() {
       one(selector).value=value
       one(selector).dispatchEvent(new Event('input'))
     }
+    if (location.pathname.endsWith('/reminders.html')) {
+      choose('#pb-state','due')
+      check(one('#pb-found').textContent==='0 道题' && one('#pb-due').textContent.includes('下次复习时间'),
+        '到期前不提前提醒 '+one('#pb-found').textContent+' / '+one('#pb-due').textContent)
+      const deadline=Date.now()+1000
+      Date.now=()=>deadline
+      await new Promise(resolve=>setTimeout(resolve,1500))
+      const reminded=one('#pb-due').textContent==='1 题已到期' &&
+        !one('[data-pb="filter"][data-id="due"]').hidden && one('#pb-found').textContent==='1 道题'
+      check(reminded,'页面保持打开时提醒到期并自动加入列表')
+      await act('retry')
+      choose('#pb-answer','657')
+      await act('submit')
+      const synced=one('#pb-plan').textContent==='0 题' && one('#pb-found').textContent==='0 道题' &&
+        !one('#pb-list button') && one('.pb-result')?.textContent.includes('回答正确') &&
+        !one('.pb-nav').textContent.includes('0 / 0')
+      check(synced && one('[data-pb="next"]').disabled && one('[data-pb="random"]').disabled,
+        '完成最后一题后清空到期列表，保留答题反馈')
+      click('[data-pb="reset"]')
+      for (const id of ['QB00332','QB00294']) {
+        find(id)
+        click('[data-pb="rate"][data-id="不熟悉"]')
+        await ready()
+      }
+      find('QB00328')
+      const draft=one('#pb-written')
+      choose('#pb-written','尚未提交的答案')
+      draft.focus()
+      const real=Date.now
+      Date.now=()=>real()+25*3600000
+      window.dispatchEvent(new Event('focus'))
+      check(one('#pb-due').textContent==='2 题已到期' && one('#pb-written')===draft &&
+        draft.value==='尚未提交的答案' && document.activeElement===draft,'回到页面补查到期并保留输入和焦点')
+      click('[data-pb="filter"][data-id="due"]')
+      check(one('#pb-found').textContent==='2 道题','多题到期')
+      const remaining=document.querySelectorAll('#pb-list button')[1].dataset.id
+      click('[data-pb="rate"][data-id="已掌握"]')
+      await ready()
+      check(one('#pb-found').textContent==='1 道题' && one('#pb-plan').textContent==='1 题' &&
+        one('#pb-list button').dataset.id===remaining,'自评后同步剩余题数和题号')
+      click('[data-pb="next"]')
+      check(one('#pb-card').textContent.includes(remaining.slice(0,7)),'移出当前题后能继续复习')
+      Date.now=real
+      document.body.textContent='PRACTICE_PASS'
+      return
+    }
     choose('#pb-module','10')
     check(one('#pb-code').options.length===5,'第十章四张卡')
     choose('#pb-code','10-02')
@@ -260,7 +306,9 @@ async function checkPractice() {
       if (location.protocol==='file:') {
         const real=Date.now
         Date.now=()=>real()+86400001
-        await act('refresh')
+        window.dispatchEvent(new Event('focus'))
+        for (let i=0;i<20 && !one('#pb-reason');i++) await new Promise(r=>setTimeout(r,20))
+        check(one('#pb-reason'),'切回页面自动解锁独立复测')
         check(!one('[data-pb="hint"]'),'复测禁止提示')
         await judge('由对称和传递性得到自环')
         pickReason('原边接逆边')
@@ -300,14 +348,27 @@ try {
   writeFileSync(file,inject(buildPage()))
   const trial=join(dir,'trial.html')
   writeFileSync(trial,inject(buildPage({trialOnly:true})))
-  for (const [index,page] of [url,url+'?restore#training',pathToFileURL(file).href,pathToFileURL(trial).href].entries()) {
+  const reminders=join(dir,'reminders.html')
+  // 用真实判题逻辑预置一条即将到期的记录，让页面在不点击、不刷新的情况下跨过到期点。
+  writeFileSync(reminders,inject(buildPage().replace('<script type="module">',`<script type="module">
+    import { advance } from '#app/core/practice'
+    import { RETEST_DELAY } from '#app/core/attempts'
+    // 固定载入期间的时钟，避免启动耗时吞掉测试窗口。定时器仍使用浏览器实现。
+    const start=Date.now()
+    Date.now=()=>start
+    const q=JSON.parse(document.querySelector('#practice-data').textContent).find(q=>q.id.startsWith('QB00130'))
+    const wrong=advance(q,null,{revision:0,action:'submit',input:'800'},Date.now()-RETEST_DELAY+1000)
+    localStorage.setItem('brainsheet-practice-v1',JSON.stringify({[q.id]:wrong}))
+  `)))
+  const pages=[url,url+'?restore#training',pathToFileURL(file).href,pathToFileURL(trial).href,pathToFileURL(reminders).href+'#training']
+  for (const [index,page] of pages.entries()) {
     const {stdout}=await promisify(execFile)(process.env.CHROME_BIN || 'google-chrome',[
       '--headless','--disable-gpu','--no-first-run','--user-data-dir='+join(dir,'chrome'+index),
       '--virtual-time-budget=6000','--dump-dom',page
     ],{encoding:'utf8',timeout:30000,maxBuffer:8*1024*1024,windowsHide:true})
     const text=stdout.match(/<body[^>]*>([^<]*)/)?.[1] || ''
     assert.equal(text.trim(),'PRACTICE_PASS','场景 '+index+' '+text.slice(0,200))
-    console.log(['正式服务交互','新浏览器恢复','单文件离线练习','243题独立试练'][index]+'通过')
+    console.log(['正式服务交互','新浏览器恢复','单文件离线练习','243题独立试练','自动到期和提交同步'][index]+'通过')
   }
 } finally {
   server.close()
