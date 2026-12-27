@@ -20,31 +20,31 @@ test('九章按题库真实总量展示，未测试均为灰色', () => {
   const html = chapterProgress(progress({}))
   assert.equal((html.match(/class="profile-topic"/g) ?? []).length,9)
   assert.equal((html.match(/data-status="untested"/g) ?? []).length,9)
-  assert.match(html,/已完成 0 项初测/)
-  assert.match(html,/共 511 项/)
+  assert.match(html,/已完成 0 题/)
+  assert.match(html,/共 598 题/)
   for (const title of ['图论基础','代数系统','命题逻辑','集合与关系','树与平面图','排列组合','谓词逻辑','母函数与递推','容斥与计数']) {
     assert.match(html,new RegExp(title))
   }
-  assert.match(html,/data-chapter="relations"[\s\S]*?<b>0<\/b><span>\/ 93/)
-  assert.match(html,/data-chapter="graph-basics"[\s\S]*?<b>0<\/b><span>\/ 35/)
+  assert.match(html,/data-chapter="relations"[\s\S]*?<b>0<\/b><span>\/ 110/)
+  assert.match(html,/data-chapter="graph-basics"[\s\S]*?<b>0<\/b><span>\/ 41/)
 })
 
-test('完成一段初测只计一项，正确的初测显示待巩固', () => {
+test('完成一道初测题计一题，正确的初测显示待巩固', () => {
   const html = chapterProgress(progress(initial()))
-  assert.match(html,/已完成 1 项初测/)
+  assert.match(html,/已完成 1 题/)
   assert.match(html,/data-chapter="relations" data-status="consolidate"/)
   assert.match(html,/aria-label="集合与关系学习进度，待巩固"/)
-  assert.match(html,/aria-valuenow="1.1"/)
-  assert.match(html,/data-chapter="relations"[\s\S]*?<b>1<\/b><span>\/ 93/)
+  assert.match(html,/aria-valuenow="0.9"/)
+  assert.match(html,/data-chapter="relations"[\s\S]*?<b>1<\/b><span>\/ 110/)
 })
 
-test('路径的变式与复测不重复增加初测进度', () => {
+test('路径的三道题分别计入完成量', () => {
   const records = {
     ...initial(),
     [stage('path-QB00021','variant').id]:attempt(true),
     [stage('path-QB00021','retest').id]:attempt(true)
   }
-  assert.match(chapterProgress(progress(records)),/已完成 1 项初测/)
+  assert.match(chapterProgress(progress(records)),/已完成 3 题/)
 })
 
 test('存在未解决错误显示红色，独立复测正确显示绿色', () => {

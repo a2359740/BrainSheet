@@ -67,14 +67,18 @@ function chapterRows(progress) {
   const records = progress?.records ?? {}
   const rows = new Map(Object.entries(chapterIds).map(([title,id]) =>
     [id,{ id, title, total:0, done:0, statuses:[] }]))
+  // 总量与完成量都按题库题目计，题库增减时总数随之变化。
+  for (const q of questions) {
+    const row = rows.get(chapterIds[q.module])
+    if (!row) continue
+    row.total++
+    if (records[q.id]?.first?.submittedAt != null) row.done++
+  }
   for (const task of tasks(questions)) {
     const row = rows.get(chapterIds[task.module])
     if (!row) continue
-    row.total++
     const status = taskStatus(task, records)
-    if (status === 'untested') continue
-    row.done++
-    row.statuses.push(status)
+    if (status !== 'untested') row.statuses.push(status)
   }
   return [...rows.values()].map(row => ({
     ...row,
@@ -83,7 +87,7 @@ function chapterRows(progress) {
   }))
 }
 
-// 完成量只统计真实提交的训练任务；复测和变式不会重复增加初测进度。
+// 完成量按已提交的题目计，未作答的题不加进度。
 export function chapterProgress(progress, limit = 9) {
   const rows = chapterRows(progress)
   const done = rows.reduce((sum,row) => sum + row.done,0)
@@ -98,8 +102,8 @@ export function chapterProgress(progress, limit = 9) {
     '<div class="profile-value"><span class="profile-label">学习进度</span>' +
     '<b>' + row.done + '</b><span>/ ' + row.total + '</span></div></div></article>'
   ).join('')
-  return '<div class="profile-summary"><strong>已完成 ' + done + ' 项初测</strong>' +
-    '<span>共 ' + total + ' 项 · 完成初测后计入进度</span></div>' +
+  return '<div class="profile-summary"><strong>已完成 ' + done + ' 题</strong>' +
+    '<span>共 ' + total + ' 题 · 首次提交后计入进度</span></div>' +
     '<div class="profile-chart" id="profile-chart" aria-label="章节学习进度">' + topics + '</div>' +
     '<button class="profile-entry" data-coach="open">' +
     (done ? '继续训练' : '开始初测') + '</button>'
