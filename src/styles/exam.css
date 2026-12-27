@@ -73,7 +73,17 @@
   font-size:1.42rem;
 }
 #exam-dialog .modalhead form {
+  display:flex;
+  gap:8px;
   margin-left:auto;
+}
+#exam-dialog .modalhead .exam-delete {
+  color:#ffb3bf;
+}
+#exam-dialog .modalhead .exam-delete:hover {
+  border-color:#8a4a57;
+  background:#2a1820;
+  color:#ffb3bf;
 }
 #exam-dialog .modalhead .icon {
   width:34px;

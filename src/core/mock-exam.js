@@ -1,5 +1,11 @@
 export const EXAM_STORAGE_KEY = 'brainsheet-mock-exams-v1'
 export const EXAM_SKILL_ID = 'tdxl-discrete-math-question-writer'
+export const EXAM_COMPOSE_SECTIONS = [
+  { id: 'logic', title: '一、用逻辑符号表达语句', count: 2, scores: [2, 2], focus: '命题逻辑或谓词逻辑的自然语言形式化' },
+  { id: 'fill', title: '二、填空题', count: 3, scores: [2, 2, 2], focus: '核心概念、公式或一步计算' },
+  { id: 'calc', title: '三、计算题', count: 3, scores: [4, 5, 7], focus: '范式、计数、图论计算或递推关系求解' },
+  { id: 'proof', title: '四、证明题', count: 3, scores: [4, 5, 5], focus: '推理演算、代数结构、关系或组合恒等式' }
+]
 export const EXAM_STATUS_LABELS = {
   composing: '编题中',
   failed: '编题失败',
@@ -148,6 +154,165 @@ export function examStats(record) {
   }
 }
 
+const EXAM_SOURCE_COUNT = 11
+const EXAM_SOURCE_QUOTAS = [
+  ['choice', 3],
+  ['fill', 3],
+  ['short', 3],
+  ['calc', 2]
+]
+
+function examSourceCategory(question) {
+  const type = String(question?.type || '')
+  const mode = question?.answer?.mode
+  if (mode === 'reference' || /简答|论述|主观/.test(type)) return 'short'
+  if (/计算|解答|证明|综合/.test(type)) return 'calc'
+  if (mode === 'choices' || /选择|判断|多选/.test(type)) return 'choice'
+  if (mode === 'integers' || /填空/.test(type)) return 'fill'
+  return 'other'
+}
+
+function examSourcePath(question) {
+  return String(question?.pathId ?? question?.sameTaskId ?? question?.id ?? '')
+}
+
+function sourceHash(value) {
+  let hash = 2166136261
+  for (const char of String(value)) {
+    hash ^= char.codePointAt(0)
+    hash = Math.imul(hash, 16777619)
+  }
+  return hash >>> 0
+}
+
+function sourceRank(value, seed) {
+  return sourceHash(String(seed) + '|' + String(value))
+}
+
+function compactExamSource(question) {
+  const id = cleanText(question?.id, 120)
+  const stem = cleanText(question?.stem ?? question?.question ?? '', 6000)
+  const rawAnswer = question?.answer?.value ?? question?.answer
+  const answer = Array.isArray(rawAnswer) ? rawAnswer.join('') : cleanText(String(rawAnswer ?? ''), 2000)
+  const explanation = cleanText(question?.answer?.explanation ?? question?.solution ?? question?.explanation ?? '', 5000)
+  if (!id || !stem || !answer || !explanation) return null
+  const options = Array.isArray(question?.options)
+    ? question.options.map((item, index) => ({
+        id: String(item?.id ?? String.fromCharCode(65 + index)).trim().toUpperCase(),
+        text: cleanText(item?.text ?? '', 1200)
+      })).filter(item => item.id && item.text)
+    : []
+  const answerIds = question?.answer?.mode === 'choices'
+    ? [...new Set(answer.toUpperCase().match(/[A-Z]/g) || [])]
+    : []
+  const answerText = answerIds.length
+    ? answerIds.map(id => {
+        const option = options.find(item => item.id === id)
+        return option ? id + '. ' + option.text : id
+      }).join('；')
+    : answer
+  const source = {
+    id,
+    type: cleanText(question?.type, 40) || (question?.answer?.mode === 'reference' ? '简答' : '题库原题'),
+    stem,
+    ...(options.length ? { options } : {}),
+    answer,
+    answerText,
+    explanation
+  }
+  for (const key of ['module', 'syllabusTitle', 'stage', 'difficulty']) {
+    const value = cleanText(question?.[key], key === 'syllabusTitle' ? 160 : 80)
+    if (value) source[key] = value
+  }
+  const points = Number(question?.points)
+  if (Number.isFinite(points) && points > 0) source.points = points
+  return source
+}
+
+function pickExamSources(candidates, quota, picked, pickedIds, usedPaths, seed) {
+  const groups = new Map()
+  for (const entry of candidates) {
+    const module = entry.source.module || '其他'
+    if (!groups.has(module)) groups.set(module, [])
+    groups.get(module).push(entry)
+  }
+  const modules = [...groups.keys()].sort((a, b) => sourceRank(a, seed) - sourceRank(b, seed))
+  for (const list of groups.values()) {
+    list.sort((a, b) => sourceRank(a.source.id, seed) - sourceRank(b.source.id, seed))
+  }
+  const cursors = new Map(modules.map(module => [module, 0]))
+  let added = 0
+  while (added < quota) {
+    let progressed = false
+    for (const module of modules) {
+      const list = groups.get(module)
+      let cursor = cursors.get(module) || 0
+      while (cursor < list.length) {
+        const entry = list[cursor++]
+        if (pickedIds.has(entry.source.id)) continue
+        if (entry.path && usedPaths.has(entry.path)) continue
+        cursors.set(module, cursor)
+        picked.push(entry.source)
+        pickedIds.add(entry.source.id)
+        if (entry.path) usedPaths.add(entry.path)
+        added++
+        progressed = true
+        break
+      }
+      if (added >= quota) break
+    }
+    if (!progressed) break
+  }
+}
+
+// 从题库中抽取有限的原题与解析，避免把全部题库放进模型上下文。
+export function selectExamSources(questions, { count = EXAM_SOURCE_COUNT, seed = '' } = {}) {
+  const requested = Number(count)
+  const limit = Number.isFinite(requested)
+    ? Math.max(0, Math.min(20, Math.floor(requested)))
+    : EXAM_SOURCE_COUNT
+  if (!limit) return []
+  const entries = []
+  for (const question of Array.isArray(questions) ? questions : []) {
+    const source = compactExamSource(question)
+    if (!source) continue
+    entries.push({ source, path: examSourcePath(question), category: examSourceCategory(question) })
+  }
+  if (!entries.length) return []
+  entries.sort((a, b) => sourceRank(a.source.id, seed) - sourceRank(b.source.id, seed))
+  const picked = []
+  const pickedIds = new Set()
+  const usedPaths = new Set()
+  for (const [category, quota] of EXAM_SOURCE_QUOTAS) {
+    const candidates = entries.filter(entry => entry.category === category)
+    pickExamSources(candidates, Math.min(quota, limit - picked.length), picked, pickedIds, usedPaths,
+      seed + '|' + category)
+    if (picked.length >= limit) break
+  }
+  if (picked.length < limit) {
+    for (const entry of entries) {
+      if (picked.length >= limit) break
+      if (pickedIds.has(entry.source.id)) continue
+      if (entry.path && usedPaths.has(entry.path)) continue
+      picked.push(entry.source)
+      pickedIds.add(entry.source.id)
+      if (entry.path) usedPaths.add(entry.path)
+    }
+  }
+  return picked.slice(0, limit)
+}
+
+export function buildExamSourceContext(sources = []) {
+  const list = (Array.isArray(sources) ? sources : []).filter(source => source && source.id)
+  if (!list.length) return ''
+  return [
+    '<exam_source_questions>',
+    '以下为本次从本机题库抽取的原题、答案与解析，仅作为自编模拟练习的命题素材。可以按 SKILL 第 6.5 节改写题型，但必须保留原考点、条件、正确答案和解析结论；不得包装成真题、官方样题或押题。',
+    ...list.map(source => '- ' + JSON.stringify(source)),
+    '</exam_source_questions>'
+  ].join('\n')
+}
+
 function stripFences(text) {
   const blocks = []
   const pattern = /```(?:json|JSON)?\s*([\s\S]*?)```/g
@@ -274,7 +439,7 @@ function inferType(raw, stem) {
   return 'short'
 }
 
-function normalizeQuestion(raw, index, fallbackSection = {}) {
+function normalizeQuestion(raw, index, fallbackSection = {}, allowedSources = new Set()) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('第 ' + (index + 1) + ' 题格式错误')
   }
@@ -319,6 +484,9 @@ function normalizeQuestion(raw, index, fallbackSection = {}) {
     'section-' + (Math.floor(index / 4) + 1)
   const sectionTitle = cleanText(raw.sectionTitle ?? raw.sectionName ?? fallbackSection.title ?? '', 160) ||
     '第 ' + (index + 1) + ' 题'
+  const rawSourceQuestionId = cleanText(raw.sourceQuestionId ?? raw.sourceId ?? '', 120)
+  const sourceQuestionId = rawSourceQuestionId &&
+    (!allowedSources.size || allowedSources.has(rawSourceQuestionId)) ? rawSourceQuestionId : ''
   const paperQuestion = {
     id,
     number: index + 1,
@@ -328,6 +496,7 @@ function normalizeQuestion(raw, index, fallbackSection = {}) {
     typeLabel: EXAM_TYPE_LABELS[type],
     stem,
     score,
+    ...(sourceQuestionId ? { sourceQuestionId } : {}),
     ...(options.length ? { options } : {}),
     ...(type === 'integers' ? { blanks } : {})
   }
@@ -343,8 +512,9 @@ function normalizeQuestion(raw, index, fallbackSection = {}) {
   return { paperQuestion, answerItem }
 }
 
-export function parseExamPaper(rawText, { name = '', now = Date.now() } = {}) {
+export function parseExamPaper(rawText, { name = '', now = Date.now(), sourceIds = [] } = {}) {
   const root = typeof rawText === 'string' ? extractExamJson(rawText) : rawText
+  const allowedSources = new Set((Array.isArray(sourceIds) ? sourceIds : []).map(String))
   if (!root || typeof root !== 'object' || Array.isArray(root)) {
     throw new Error('组卷结果格式不完整，请重新编题')
   }
@@ -370,7 +540,7 @@ export function parseExamPaper(rawText, { name = '', now = Date.now() } = {}) {
   let previousSection = {}
   rawQuestions.forEach(({ raw, section }, index) => {
     const effectiveSection = section.title ? section : previousSection
-    const { paperQuestion, answerItem } = normalizeQuestion(raw, index, effectiveSection)
+    const { paperQuestion, answerItem } = normalizeQuestion(raw, index, effectiveSection, allowedSources)
     if (answerIndex[paperQuestion.id]) throw new Error('题目编号重复：' + paperQuestion.id)
     if (paperQuestion.sectionTitle) previousSection = { id: paperQuestion.sectionId, title: paperQuestion.sectionTitle }
     questions.push(paperQuestion)
@@ -667,19 +837,36 @@ export function selfScoreExamRecord(record, questionId, fraction, now = Date.now
   return record
 }
 
-export function buildExamTaskContext(record) {
-  return [
+export function buildExamTaskContext(record, sources = []) {
+  const list = (Array.isArray(sources) ? sources : []).filter(source => source && source.id)
+  const lines = [
     '<exam_composition_task>',
     '试卷编号：' + record.name,
     '创建日期：' + examDateName(record.createdAt),
     '任务：使用 tdxl-discrete-math-question-writer SKILL 编写一套同等学力申硕离散数学与组合数学自编模拟练习卷。',
     '要求：按 4/6/16/14 模板出满 11 题、总分 40 分；卷首和 note 字段必须标注“自编/模拟练习”，不得包装成真题、官方样题、真题预测或押题；本任务未提供单独考频文件，不得声称高频、必考或引用考频。',
-    '输出：只返回一个 JSON 对象，包含 title、note、totalScore、questions；不要代码围栏或额外说明。',
-    '</exam_composition_task>'
-  ].join('\n')
+    list.length
+      ? '题库素材：本次提供 ' + list.length + ' 道题库原题及解析，优先据此改编；可在保持考点、条件、答案和解析结论不变的前提下转换题型，原题不适合当前模板时可按大纲原创补足。'
+      : '题库素材：本次未提供题库原题，按大纲原创。',
+    '输出：只返回一个 JSON 对象，包含 title、note、totalScore、questions；不要代码围栏或额外说明。'
+  ]
+  const block = buildExamSourceContext(list)
+  if (block) lines.push(block)
+  lines.push('</exam_composition_task>')
+  return lines.join('\n')
 }
 
-export function buildExamPrompt(record) {
+export function buildExamPrompt(record, sources = []) {
+  const list = (Array.isArray(sources) ? sources : []).filter(source => source && source.id)
+  const sourceRequirements = list.length
+    ? [
+        '5. 本次任务上下文附有 ' + list.length + ' 道题库原题及解析。优先基于这些原题改编；可按 SKILL 第 6.5 节在选择题、填空题、简答题之间转换题型，原题不适合当前模板时可按大纲原创补足。',
+        '6. 使用题库原题时，在题目中写入 sourceQuestionId，值只能取任务上下文列出的原题 id；原创题省略该字段。',
+        '7. 转换后必须保留原题的考点、条件、正确答案和解析结论；选择题干扰项必须能由解析说明错因，答案不唯一时回退原题型。'
+      ]
+    : [
+        '5. 本次未提供题库原题，按大纲原创；仍须满足全部约束。'
+      ]
   return [
     '请严格按 SKILL「tdxl-discrete-math-question-writer」完成以下模拟试卷，输出 JSON。',
     '试卷编号：' + record.name + '（创建日期 ' + examDateName(record.createdAt) + '）',
@@ -688,6 +875,7 @@ export function buildExamPrompt(record) {
     '2. 所有题目和说明都标注“自编/模拟练习”，不编造真题题号、教材页码、考试年份、官方考频或押题信息；本次没有单独考频文件，不得宣称高频或必考。',
     '3. 同步给出每题参考答案、解析和评分标准，写入每道题的 answer、explanation、rubric 字段，供程序生成答案索引。',
     '4. 只输出一个合法 JSON 对象，不要 Markdown 代码围栏、前后说明或多余字段。',
+    ...sourceRequirements,
     '',
     'JSON 结构：',
     '{',
@@ -704,6 +892,7 @@ export function buildExamPrompt(record) {
     '      "options": [{"id":"A","text":"选项"}],',
     '      "blanks": 1,',
     '      "score": 2,',
+    '      "sourceQuestionId": "题库原题 id（仅改编题填写）",',
     '      "answer": "A / 1,2 / 参考答案",',
     '      "acceptedAnswers": ["等价参考答案"],',
     '      "explanation": "解析",',
@@ -716,6 +905,54 @@ export function buildExamPrompt(record) {
     '- integers 的 answer 用逗号分隔非负整数；short 的 answer 为短答案，acceptedAnswers 列出可接受等价写法（仅 short 使用）。',
     '- 用逻辑符号表达语句和填空优先使用 single/multiple/integers/short，其中 single/multiple/integers 自动判分；short 先按 acceptedAnswers 自动对照，未匹配时支持对照参考答案自评。',
     '- 计算题、证明题及需要人工判断的简答题使用 written，并在 answer 写参考答案、rubric 写分步评分标准；交卷后对照参考答案自评。',
-    '- 每题必须有正整数 score，所有题目 score 之和为 40。'
+    '- 每题必须有正整数 score，所有题目 score 之和为 40。',
+    '- sourceQuestionId 仅用于改编自题库的题目，必须引用任务上下文列出的原题 id；原创题省略该字段。'
+  ].join('\n')
+}
+
+export function buildExamSectionPrompt(record, sources = [], section, index = 0) {
+  const list = (Array.isArray(sources) ? sources : []).filter(source => source && source.id)
+  const sourceRequirements = list.length
+    ? [
+        '本次任务上下文附有 ' + list.length + ' 道题库原题及解析。优先基于这些原题改编；可按 SKILL 第 6.5 节在选择题、填空题、简答题之间转换题型，原题不适合本部分时可按大纲原创补足。',
+        '使用题库原题时填写 sourceQuestionId，值只能取任务上下文列出的原题 id；原创题省略该字段。转换后必须保留原题考点、条件、正确答案和解析结论。'
+      ]
+    : ['本次未提供题库原题，按大纲原创；仍须满足全部约束。']
+  return [
+    '请严格按 SKILL「tdxl-discrete-math-question-writer」只生成模拟试卷的当前部分，输出 JSON。',
+    '试卷编号：' + record.name + '（创建日期 ' + examDateName(record.createdAt) + '）',
+    '当前部分：第 ' + (index + 1) + ' / ' + EXAM_COMPOSE_SECTIONS.length + ' 部分',
+    'sectionId：' + section.id,
+    'sectionTitle：' + section.title,
+    '题数：恰好 ' + section.count + ' 题；分值依次为 ' + section.scores.join('、') + ' 分。',
+    '考查重点：' + section.focus + '。',
+    '只输出本部分，不要生成其他部分，不要输出 title、note 或 totalScore。',
+    '所有题目和说明都标注“自编/模拟练习”，不编造真题题号、教材页码、考试年份、官方考频或押题信息。',
+    '解析和评分标准保持简明，各不超过 120 字；改编题可直接沿用原题解析，避免重复长篇演算。',
+    ...sourceRequirements,
+    '只输出一个合法 JSON 对象，不要 Markdown 代码围栏、前后说明或多余字段。',
+    'JSON 结构：',
+    '{',
+    '  "sectionId": "' + section.id + '",',
+    '  "sectionTitle": "' + section.title + '",',
+    '  "questions": [',
+    '    {',
+    '      "id": "' + section.id + '-1",',
+    '      "type": "single | multiple | integers | short | written",',
+    '      "stem": "题干",',
+    '      "options": [{"id":"A","text":"选项"}],',
+    '      "blanks": 1,',
+    '      "score": ' + section.scores[0] + ',',
+    '      "sourceQuestionId": "题库原题 id（仅改编题填写）",',
+    '      "answer": "A / 1,2 / 参考答案",',
+    '      "acceptedAnswers": ["等价参考答案"],',
+    '      "explanation": "解析",',
+    '      "rubric": "评分标准"',
+    '    }',
+    '  ]',
+    '}',
+    '字段约束：',
+    '- single/multiple 至少两个 options，answer 为正确选项 ID；integers 使用逗号分隔非负整数；short 提供 answer 与 acceptedAnswers；计算/证明使用 written 并提供 rubric。',
+    '- 每题 score 按当前部分给定分值填写，sourceQuestionId 只能引用任务上下文列出的原题 id。'
   ].join('\n')
 }

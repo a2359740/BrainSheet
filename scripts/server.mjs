@@ -8,6 +8,7 @@ import { buildPage } from './build.mjs'
 import { read, root } from './data.mjs'
 import { openProgress } from './progress.mjs'
 import { practiceState } from '#app/core/practice'
+import { selectExamSources } from '#app/core/mock-exam'
 
 const defaultFile = fileURLToPath(new URL('local/brainsheet.db',root))
 const AI_PROXY_BODY_LIMIT = 1024 * 1024
@@ -186,6 +187,15 @@ export function createAppServer({
           if (req.method !== 'PUT') throw new ProgressError(405,'请求方法无效')
           const body = await readBody(req,q.answer.mode==='reference' ? 16384 : 4096)
           return json(res,200,store.practiceSave(q,body,now,paths.get(q.pathId)))
+        }
+        if (path === '/api/exam-sources') {
+          if (!isSameOrigin(req)) throw new ProgressError(403,'仅允许同源请求')
+          if (req.method !== 'GET') throw new ProgressError(405,'请求方法无效')
+          const params = new URL(req.url,'http://localhost').searchParams
+          const seed = params.get('seed') || ''
+          const requested = Number(params.get('count') || 11)
+          const count = Number.isFinite(requested) ? Math.max(1, Math.min(20, Math.floor(requested))) : 11
+          return json(res,200,{ sources: selectExamSources(allQuestions, { seed, count }) })
         }
         const id = path.match(/^\/api\/progress\/([a-z][a-z0-9-]*)$/)?.[1]
         if (!id && path !== '/api/progress') throw new ProgressError(404,'接口不存在')
